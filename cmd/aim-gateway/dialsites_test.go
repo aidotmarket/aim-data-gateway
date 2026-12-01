@@ -125,10 +125,12 @@ func TestDialSites(t *testing.T) {
 		"cmd/aim-gateway/main.go:execute:client.Get",
 		// Loopback health client construction.
 		"cmd/aim-gateway/main.go:execute:http.Client",
-		// Pairing client type only.
-		"cmd/aim-gateway/main.go:execute:http.Client",
+		// Default pairing client, limited to api.ai.market.
+		"cmd/aim-gateway/main.go:execute:http.DefaultClient",
 		// Loopback health transport construction.
 		"cmd/aim-gateway/main.go:execute:http.Transport",
+		// Local environment lookup for the retired pairing variable.
+		"cmd/aim-gateway/main.go:execute:os.LookupEnv",
 		// S3 setup/header bounds; streaming bodies use the scan context deadline.
 		"internal/awsverification/aws_http.go:<package>:net.Dialer",
 		"internal/awsverification/aws_http.go:S3HTTPClient:http.Client",
@@ -198,12 +200,10 @@ func TestDialSites(t *testing.T) {
 		"internal/door/door.go:statement:r.URL.Query().Get",
 		// Door request header lookup, not outbound traffic.
 		"internal/door/door.go:token:r.Header.Get",
-		// Pairing client type only.
-		"internal/gateway/gateway.go:LoadOrPair:http.Client",
-		// Default pairing client, limited to api.ai.market.
-		"internal/gateway/gateway.go:LoadOrPair:http.DefaultClient",
-		// Pairing POST to api.ai.market.
-		"internal/pairing/pairing.go:Pair:client.Do",
+		// Pairing and recovery POST to api.ai.market without redirects.
+		"internal/pairing/pairing.go:post:copyClient.Do",
+		"internal/pairing/pairing.go:post:http.Client",
+		"internal/pairing/terminal_linux.go:PairTerminal:http.Client",
 		// Verification uses only the pinned API snapshot GET and channel proxy client.
 		"internal/verification/runner.go:<package>:http.Client",
 		"internal/verification/runner.go:fetchSnapshot:copyClient.Do",

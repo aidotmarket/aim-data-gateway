@@ -1,11 +1,9 @@
 package pairing
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +12,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
 
 	"github.com/aidotmarket/aim-data-gateway/internal/wire"
 )
@@ -37,203 +38,239 @@ type State struct {
 	Pins    Pins
 }
 
-// Pair is single-use on an empty volume. URL and client are injectable only by callers/tests;
-// the run command always supplies PairURL.
-func Pair(ctx context.Context, dir, code, version, url string, client *http.Client) (State, error) {
-	if code == "" {
-		return State{}, errors.New("pairing code required")
-	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return State{}, err
-	}
-	if err := os.RemoveAll(filepath.Join(dir, ".pairing-staging")); err != nil {
-		return State{}, err
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return State{}, err
-	}
-	if len(entries) != 0 {
-		return State{}, errors.New("pairing requires an empty state volume")
-	}
-	public, private, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return State{}, err
-	}
-	secret := make([]byte, 32)
-	if _, err = rand.Read(secret); err != nil {
-		return State{}, err
-	}
-	request, err := json.Marshal(map[string]string{
-		"code": code, "gateway_public_key": hex.EncodeToString(public), "version": version,
-	})
-	if err != nil {
-		return State{}, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(request))
-	if err != nil {
-		return State{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	response, err := client.Do(req)
-	if err != nil {
-		return State{}, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return State{}, fmt.Errorf("pairing failed: HTTP %d", response.StatusCode)
-	}
-	var pins Pins
-	if err = json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&pins); err != nil {
-		return State{}, err
-	}
-	if pins.GatewayID == "" || len(pins.PermissionKeys) == 0 || len(pins.ListingKeys) == 0 || pins.MinimumVersion == "" || pins.CanaryHost == "" || pins.CanaryZone == "" {
-		return State{}, errors.New("incomplete pairing response")
-	}
-	if e := wire.ValidateKeySet(pins.PermissionKeys, pins.ListingKeys, pins.ScanSpecKeys); e != nil {
-		return State{}, e
-	}
-	for _, keys := range [][]wire.Key{pins.PermissionKeys, pins.ListingKeys, pins.ScanSpecKeys} {
-		for _, k := range keys {
-			b, e := base64.RawURLEncoding.DecodeString(k.Key)
-			if k.KID == "" || k.Alg != "EdDSA" || e != nil || len(b) != ed25519.PublicKeySize {
-				return State{}, errors.New("invalid pinned key")
-			}
-		}
-	}
-	pinsRaw, err := json.Marshal(pins)
-	if err != nil {
-		return State{}, err
-	}
-	stage := filepath.Join(dir, ".pairing-staging")
-	if err = os.Mkdir(stage, 0700); err != nil {
-		return State{}, err
-	}
-	for _, file := range []struct {
-		name string
-		data []byte
-	}{{"identity.key", private}, {"secret.bin", secret}, {"pins.json", pinsRaw}} {
-		f, openErr := os.OpenFile(filepath.Join(stage, file.name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if openErr != nil {
-			return State{}, openErr
-		}
-		_, err = f.Write(file.data)
-		if err == nil {
-			err = f.Sync()
-		}
-		closeErr := f.Close()
-		if err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			return State{}, err
-		}
-	}
-	if err = syncDirectory(stage); err != nil {
-		return State{}, err
-	}
-	for _, name := range []string{"identity.key", "secret.bin", "pins.json"} {
-		if err = os.Rename(filepath.Join(stage, name), filepath.Join(dir, name)); err != nil {
-			return State{}, err
-		}
-	}
-	if err = syncDirectory(dir); err != nil {
-		return State{}, err
-	}
-	marker := filepath.Join(stage, "complete")
-	if err = os.WriteFile(marker, []byte("paired\n"), 0600); err != nil {
-		return State{}, err
-	}
-	markFile, err := os.Open(marker)
-	if err != nil {
-		return State{}, err
-	}
-	err = markFile.Sync()
-	closeErr := markFile.Close()
-	if err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return State{}, err
-	}
-	if err = syncDirectory(stage); err != nil {
-		return State{}, err
-	}
-	if err = os.Rename(marker, filepath.Join(dir, ".pairing-complete")); err != nil {
-		return State{}, err
-	}
-	if err = syncDirectory(dir); err != nil {
-		return State{}, err
-	}
-	if err = os.Remove(stage); err != nil {
-		return State{}, err
-	}
-	return State{private, secret, pins}, nil
+const identityFile = "pairing-identity.json"
+const completeFile = ".pairing-complete"
+const lockFile = ".pairing.lock"
+
+var errUnpaired = errors.New("gateway is not paired; run aim-gateway pair")
+var errRetry = errors.New("pairing could not be confirmed; retry aim-gateway pair in a minute using the same volume")
+
+type identity struct {
+	Schema int                `json:"schema_version"`
+	ID     string             `json:"pair_request_id"`
+	Key    ed25519.PrivateKey `json:"private_key_b64"`
+	Secret []byte             `json:"volume_secret_b64"`
 }
-func syncDirectory(path string) error {
-	f, err := os.Open(path)
+
+// Pair serializes registration and recovery. The prompt runs only when a code is needed.
+func Pair(ctx context.Context, dir, version, url string, client *http.Client, prompt func() ([]byte, error)) error {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	d, err := openDirectory(dir)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return f.Sync()
+	defer d.Close()
+	if err = d.Chmod(0700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, lockFile), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if info, e := lock.Stat(); e != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		return errors.New("invalid pairing lock file")
+	}
+	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	id, pins, err := readState(dir)
+	if err != nil && err != errUnpaired {
+		return err
+	}
+	fresh := id.ID == "" && pins.GatewayID == ""
+	if fresh {
+		id = newIdentity()
+		err = save(d, identityFile, id)
+	} else {
+		// Complete any directory sync interrupted by a previous process exit.
+		err = d.Sync()
+	}
+	defer clear(id.Key)
+	defer clear(id.Secret)
+	if err != nil {
+		return err
+	}
+	if pins.GatewayID != "" {
+		fmt.Println("Already paired")
+		return nil
+	}
+	public := hex.EncodeToString(id.Key.Public().(ed25519.PublicKey))
+	body := map[string]any{"pair_request_id": id.ID, "gateway_public_key": public}
+	if !fresh {
+		body["op"], body["ts"] = "pair_recovery_v1", time.Now().Unix()
+		proof, _ := wire.Canonical(body) // The proof contains only strings and an int64.
+		delete(body, "op")
+		body["signature"] = hex.EncodeToString(ed25519.Sign(id.Key, proof))
+		pins, err := post(ctx, client, url+"-recovery", body)
+		if err != errUnpaired {
+			return finish(d, pins, err)
+		}
+		delete(body, "ts")
+		delete(body, "signature")
+	}
+	code, err := prompt()
+	if err != nil {
+		return err
+	}
+	defer clear(code)
+	body["code"], body["version"] = string(code), version
+	pins, err = post(ctx, client, url, body)
+	return finish(d, pins, err)
 }
 
-func Load(dir string) (State, error) {
-	var s State
-	_, stagingErr := os.Stat(filepath.Join(dir, ".pairing-staging"))
-	if stagingErr != nil && !os.IsNotExist(stagingErr) {
-		return s, stagingErr
-	}
-	if err := os.RemoveAll(filepath.Join(dir, ".pairing-staging")); err != nil {
-		return s, err
-	}
-	if _, err := os.Stat(filepath.Join(dir, ".pairing-complete")); err != nil {
-		if stagingErr == nil {
-			return s, errors.New("incomplete pairing: completion marker missing")
-		}
-		for _, name := range []string{"identity.key", "secret.bin", "pins.json"} {
-			if _, statErr := os.Stat(filepath.Join(dir, name)); statErr == nil {
-				return s, errors.New("incomplete pairing: completion marker missing")
-			} else if !os.IsNotExist(statErr) {
-				return s, statErr
-			}
-		}
-		return s, errors.New("gateway is not paired: set AIM_PAIRING_CODE for the first run")
-	}
-	return loadStateFiles(dir)
+func newIdentity() identity {
+	_, key, _ := ed25519.GenerateKey(nil)
+	var uuid [16]byte
+	secret := make([]byte, 32)
+	rand.Read(secret)
+	rand.Read(uuid[:])
+	uuid[6] = uuid[6]&15 | 64
+	uuid[8] = uuid[8]&63 | 128
+	return identity{1, fmt.Sprintf("%x-%x-%x-%x-%x", uuid[:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:]), key, secret}
 }
 
-// ReadOnlyState never cleans staging or writes pairing state.
+func post(ctx context.Context, client *http.Client, url string, body map[string]any) (Pins, error) {
+	var reply struct {
+		Pins
+		Error struct{ Code string }
+	}
+	raw, _ := json.Marshal(body) // Request fields use supported scalar types.
+	defer clear(raw)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(string(raw)))
+	if err != nil {
+		return Pins{}, errRetry
+	}
+	req.Header.Set("Content-Type", "application/json")
+	copyClient := *client
+	copyClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	response, err := copyClient.Do(req)
+	if err != nil {
+		return Pins{}, errRetry
+	}
+	defer response.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	defer clear(b)
+	if err == nil && len(b) < 1<<20 && json.Unmarshal(b, &reply) == nil {
+		if response.StatusCode == http.StatusOK && validPins(reply.Pins) {
+			return reply.Pins, nil
+		}
+		if response.StatusCode == http.StatusNotFound && body["signature"] != nil && reply.Error.Code == "pairing_registration_absent" {
+			return Pins{}, errUnpaired
+		}
+	}
+	return Pins{}, fmt.Errorf("HTTP %d: %w", response.StatusCode, errRetry)
+}
+
+func validPins(p Pins) bool {
+	return wire.ValidUUID(p.GatewayID) && len(p.PermissionKeys) > 0 && len(p.ListingKeys) > 0 &&
+		p.MinimumVersion != "" && p.CanaryHost != "" && p.CanaryZone != "" &&
+		wire.ValidateKeySet(p.PermissionKeys, p.ListingKeys, p.ScanSpecKeys) == nil
+}
+
+func finish(d *os.File, pins Pins, err error) error {
+	if err != nil {
+		return err
+	}
+	if err = save(d, "pins.json", pins); err == nil {
+		err = save(d, completeFile, "paired")
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", errRetry, err)
+	}
+	return nil
+}
+
+func save(dir *os.File, name string, value any) error {
+	// CreateTemp opens an exclusive 0600 file. A restart ignores abandoned temporaries.
+	f, err := os.CreateTemp(dir.Name(), "."+name+"-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = json.NewEncoder(f).Encode(value)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if err = os.Rename(f.Name(), filepath.Join(dir.Name(), name)); err != nil {
+		return err
+	}
+	return dir.Sync()
+}
+
+func openDirectory(dir string) (*os.File, error) {
+	return os.OpenFile(filepath.Clean(dir), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+}
+
+func SavePins(dir string, pins Pins) error {
+	d, err := openDirectory(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return save(d, "pins.json", pins)
+}
+
+func Load(dir string) (State, error) { return ReadOnlyState(dir) }
+
 func ReadOnlyState(dir string) (State, error) {
-	if _, e := os.Stat(filepath.Join(dir, ".pairing-complete")); e != nil {
-		return State{}, e
+	d, err := openDirectory(dir)
+	if err == nil {
+		d.Close()
+	} else if !os.IsNotExist(err) {
+		return State{}, err
 	}
-	return loadStateFiles(dir)
+	id, pins, err := readState(dir)
+	if err != nil {
+		clear(id.Key)
+		clear(id.Secret)
+		return State{}, err
+	}
+	return State{id.Key, id.Secret, pins}, nil
 }
-func loadStateFiles(dir string) (State, error) {
-	var s State
-	private, err := os.ReadFile(filepath.Join(dir, "identity.key"))
-	if err != nil {
-		return s, err
+
+func readState(dir string) (id identity, pins Pins, err error) {
+	files := make(map[string]bool)
+	for _, name := range []string{identityFile, completeFile, "identity.key", "secret.bin", "pins.json", lockFile} {
+		info, e := os.Lstat(filepath.Join(dir, name))
+		if e == nil && info.Mode().IsRegular() {
+			files[name] = true
+		} else if !os.IsNotExist(e) {
+			return id, pins, fmt.Errorf("invalid pairing state file %s", name)
+		}
 	}
-	if len(private) != ed25519.PrivateKeySize {
-		return s, errors.New("invalid gateway identity")
+	switch {
+	case files[identityFile]:
+		b, e := os.ReadFile(filepath.Join(dir, identityFile))
+		defer clear(b)
+		if e != nil || json.Unmarshal(b, &id) != nil || id.Schema != 1 || !wire.ValidUUID(id.ID) || id.ID[14] != '4' ||
+			!strings.ContainsRune("89ab", rune(id.ID[19])) || len(id.Key) != ed25519.PrivateKeySize || len(id.Secret) != 32 {
+			return identity{}, pins, errors.New("invalid saved pairing identity")
+		}
+	case files[completeFile]:
+		id.Key, err = os.ReadFile(filepath.Join(dir, "identity.key"))
+		if err == nil {
+			id.Secret, err = os.ReadFile(filepath.Join(dir, "secret.bin"))
+		}
+		if err != nil || len(id.Key) != ed25519.PrivateKeySize || len(id.Secret) != 32 {
+			return identity{}, pins, errors.New("invalid completed pairing identity")
+		}
+	case files["identity.key"] || files["secret.bin"] || files["pins.json"]:
+		return id, pins, errors.New("incomplete legacy pairing; restore the completed volume")
 	}
-	secret, err := os.ReadFile(filepath.Join(dir, "secret.bin"))
-	if err != nil {
-		return s, err
-	}
-	if len(secret) != 32 {
-		return s, errors.New("invalid volume secret")
+	if !files[completeFile] {
+		return id, pins, errUnpaired
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "pins.json"))
-	if err != nil {
-		return s, err
+	if err != nil || json.Unmarshal(b, &pins) != nil || !validPins(pins) {
+		return identity{}, Pins{}, errors.New("invalid completed pairing pins")
 	}
-	if err = json.Unmarshal(b, &s.Pins); err != nil {
-		return s, err
-	}
-	s.Private, s.Secret = private, secret
-	return s, nil
+	return id, pins, nil
 }

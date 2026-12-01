@@ -49,7 +49,12 @@ func TestApproveCommand(t *testing.T) {
 	}))
 	defer srv.Close()
 	stateDir := filepath.Join(root, "state")
-	state, err := pairing.Pair(context.Background(), stateDir, "code", "1.0.0", srv.URL, srv.Client())
+	if err := pairing.Pair(t.Context(), stateDir, "1.0.0", srv.URL, srv.Client(), func() ([]byte, error) {
+		return []byte("0123456789AB"), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := pairing.Load(stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,11 +131,13 @@ func TestPreviewAfterPairingUsesStateSecret(t *testing.T) {
 	}))
 	defer srv.Close()
 	stateDir := filepath.Join(dir, "state")
-	state, err := pairing.Pair(context.Background(), stateDir, "code", "1.0.0", srv.URL, srv.Client())
-	if err != nil {
+	if err := pairing.Pair(t.Context(), stateDir, "1.0.0", srv.URL, srv.Client(), func() ([]byte, error) {
+		return []byte("0123456789AB"), nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pairing.Load(stateDir); err != nil {
+	state, err := pairing.Load(stateDir)
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("AIM_GATEWAY_STATE", stateDir)
@@ -202,5 +209,51 @@ func TestRunAndPreview(t *testing.T) {
 	}
 	if len(payload) != 2 {
 		t.Fatal(payload)
+	}
+}
+
+func TestPairSecrets(t *testing.T) {
+	const code = "0123456789AB"
+	root := t.TempDir()
+	t.Setenv("AIM_GATEWAY_STATE", filepath.Join(root, "state"))
+	t.Setenv("AIM_GATEWAY_CONFIG", filepath.Join(root, "unreadable-config.toml"))
+	for _, value := range []string{"", code} {
+		t.Setenv("AIM_PAIRING_CODE", value)
+		for _, args := range [][]string{nil, {"run"}, {"run", "extra"}} {
+			err := execute(args)
+			if err == nil || err.Error() != "pairing now uses aim-gateway pair. Remove AIM_PAIRING_CODE from the environment before running aim-gateway run" {
+				t.Fatal("run did not fail immediately with fixed migration guidance")
+			}
+		}
+	}
+	if err := execute([]string{"pair", code}); err == nil || err.Error() != "invalid arguments" {
+		t.Fatal("pair accepted an extra argument")
+	}
+	config := filepath.Join(root, "gateway.toml")
+	if err := os.WriteFile(config, []byte("sources = [{name = 'one', path = '"+root+"'}]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AIM_GATEWAY_CONFIG", config)
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if _, err = io.WriteString(w, code+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	old := os.Stdin
+	os.Stdin = r
+	defer func() { os.Stdin = old }()
+	if err = execute([]string{"pair"}); err == nil || err.Error() != "aim-gateway pair requires terminal input" {
+		t.Fatal("pair accepted piped input")
+	}
+	b, err := io.ReadAll(r)
+	if err != nil || string(b) != code+"\n" {
+		t.Fatal("pair read from the pipe")
+	}
+	if _, err = os.Stat(filepath.Join(root, "state")); !os.IsNotExist(err) {
+		t.Fatal("rejected CLI invocation touched state")
 	}
 }

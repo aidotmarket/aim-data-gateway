@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -284,7 +285,7 @@ func (g *Gateway) Handle(ctx context.Context, i wire.Instruction, class, signer 
 			pins.ListingKeys = appendUniqueKeys(pins.ListingKeys, i.Keys)
 		}
 		if err == nil {
-			err = g.savePins(pins)
+			err = pairing.SavePins(g.Dir, pins)
 		}
 		if err == nil {
 			g.State.Pins = pins
@@ -298,7 +299,7 @@ func (g *Gateway) Handle(ctx context.Context, i wire.Instruction, class, signer 
 		g.keyMu.Lock()
 		pins := copyPins(g.State.Pins)
 		pins.MinimumVersion = i.Version
-		err = g.savePins(pins)
+		err = pairing.SavePins(g.Dir, pins)
 		if err == nil {
 			g.State.Pins = pins
 		}
@@ -327,47 +328,9 @@ func copyPins(p pairing.Pins) pairing.Pins {
 	p.PermissionKeys = append([]wire.Key(nil), p.PermissionKeys...)
 	p.ListingKeys = append([]wire.Key(nil), p.ListingKeys...)
 	p.ScanSpecKeys = append([]wire.Key(nil), p.ScanSpecKeys...)
-	if p.KeyExpires != nil {
-		copyMap := make(map[string]string, len(p.KeyExpires))
-		for kid, at := range p.KeyExpires {
-			copyMap[kid] = at
-		}
-		p.KeyExpires = copyMap
-	}
+	p.KeyExpires = maps.Clone(p.KeyExpires)
 	return p
 }
-func (g *Gateway) savePins(pins pairing.Pins) error {
-	b, err := json.Marshal(pins)
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(g.Dir, "pins.json")
-	f, err := os.OpenFile(path+".tmp", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(b)
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err = os.Rename(path+".tmp", path); err != nil {
-		return err
-	}
-	d, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
-}
-
 func keyMap(keys []wire.Key) (map[string]ed25519.PublicKey, error) {
 	out := make(map[string]ed25519.PublicKey)
 	for _, k := range keys {
@@ -471,16 +434,6 @@ func StateDir() string {
 		return s
 	}
 	return "/state"
-}
-
-func LoadOrPair(ctx context.Context, dir, code, version string, client *http.Client) (pairing.State, error) {
-	if code != "" {
-		if client == nil {
-			client = http.DefaultClient
-		}
-		return pairing.Pair(ctx, dir, code, version, pairing.PairURL, client)
-	}
-	return pairing.Load(dir)
 }
 
 // InitVerification also supports read-only preview; Start is exclusively live.
@@ -587,7 +540,7 @@ func (g *Gateway) VerificationControl(ctx context.Context, token string) error {
 		return e
 	}
 	pins.ScanSpecKeys = b.Keys
-	if e = g.savePins(pins); e != nil {
+	if e = pairing.SavePins(g.Dir, pins); e != nil {
 		return e
 	}
 	g.State.Pins = pins

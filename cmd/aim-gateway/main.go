@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -58,15 +59,18 @@ func execute(args []string) error {
 		return nil
 	}
 	cmd := args[0]
-	if cmd != "run" && cmd != "preview" && cmd != "approve" {
-		return errors.New("usage: aim-gateway [run|preview <file-id>|approve <file-id>|healthcheck|version]")
+	if cmd != "run" && cmd != "pair" && cmd != "preview" && cmd != "approve" {
+		return errors.New("usage: aim-gateway [run|pair|preview <file-id>|approve <file-id>|healthcheck|version]")
+	}
+	if _, present := os.LookupEnv("AIM_PAIRING_CODE"); cmd == "run" && present {
+		return errors.New("pairing now uses aim-gateway pair. Remove AIM_PAIRING_CODE from the environment before running aim-gateway run")
 	}
 	verifyPreview := cmd == "preview" && len(args) >= 3 && args[1] == "--verify"
 	if verifyPreview {
 		if len(args) != 3 && (len(args) != 5 || args[3] != "--spec-id") {
 			return errors.New("usage: preview --verify <file-id> [--spec-id <id>]")
 		}
-	} else if (cmd == "run" && len(args) != 1) || (cmd != "run" && len(args) != 2) {
+	} else if (cmd == "run" || cmd == "pair") && len(args) != 1 || (cmd == "preview" || cmd == "approve") && len(args) != 2 {
 		return errors.New("invalid arguments")
 	}
 	if cmd == "run" {
@@ -74,11 +78,7 @@ func execute(args []string) error {
 			return err
 		}
 	}
-	path := os.Getenv("AIM_GATEWAY_CONFIG")
-	if path == "" {
-		path = "/config/gateway.toml"
-	}
-	c, e := config.Load(path)
+	c, e := config.Load(cmp.Or(os.Getenv("AIM_GATEWAY_CONFIG"), "/config/gateway.toml"))
 	if e != nil {
 		return e
 	}
@@ -127,14 +127,16 @@ func execute(args []string) error {
 		}
 		return nil
 	}
-	if cmd == "run" {
-		ctx := context.Background()
-		dir := gateway.StateDir()
-		var client *http.Client
+	if cmd == "pair" {
+		client := http.DefaultClient
 		if c.Egress.ConnectProxy != "" {
 			client = channel.ProxyClient(c.Egress.ConnectProxy)
 		}
-		state, err := gateway.LoadOrPair(ctx, dir, os.Getenv("AIM_PAIRING_CODE"), version, client)
+		return pairing.PairTerminal(gateway.StateDir(), version, client)
+	}
+	if cmd == "run" {
+		dir := gateway.StateDir()
+		state, err := pairing.Load(dir)
 		if err != nil {
 			return err
 		}
@@ -143,7 +145,7 @@ func execute(args []string) error {
 			return err
 		}
 		defer g.Ledger.Close()
-		return g.Run(ctx, version)
+		return g.Run(context.Background(), version)
 	}
 	if verifyPreview {
 		dir := gateway.StateDir()
@@ -180,11 +182,14 @@ func execute(args []string) error {
 		fmt.Println(string(raw))
 		return nil
 	}
-	secretPath := os.Getenv("AIM_GATEWAY_SECRET")
-	if secretPath == "" {
-		secretPath = filepath.Join(gateway.StateDir(), "secret.bin")
+	var secret []byte
+	if secretPath := os.Getenv("AIM_GATEWAY_SECRET"); secretPath != "" {
+		secret, e = os.ReadFile(secretPath)
+	} else {
+		var state pairing.State
+		state, e = pairing.ReadOnlyState(gateway.StateDir())
+		secret = state.Secret
 	}
-	secret, e := os.ReadFile(secretPath)
 	if e != nil {
 		return e
 	}
