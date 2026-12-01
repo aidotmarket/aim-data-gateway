@@ -58,9 +58,9 @@ func TestPairPTY(t *testing.T) {
 		{name: "grouped", input: "01 23-45\t67-89ab", wantSuccess: true},
 		{name: "invalid symbol", input: testCode + "I"},
 		{name: "missing character", input: testCode[:11]},
-		{name: "oversized", input: strings.Repeat("A", 150)},
+		{name: "oversized", input: strings.Repeat("A", 200)},
 		{name: "interrupt", signal: syscall.SIGINT},
-		{name: "terminate", signal: syscall.SIGTERM},
+		{name: "terminate", input: testCode[:8], signal: syscall.SIGTERM},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -94,6 +94,9 @@ func TestPairPTY(t *testing.T) {
 					t.Fatal(err)
 				}
 			case syscall.SIGTERM:
+				if _, err := io.WriteString(master, tc.input); err != nil {
+					t.Fatal(err)
+				}
 				if err := cmd.Process.Signal(tc.signal); err != nil {
 					t.Fatal(err)
 				}
@@ -120,6 +123,26 @@ func TestPairPTY(t *testing.T) {
 			var restored syscall.Termios
 			if e := ioctl(slave.Fd(), syscall.TCGETS, &restored); e != 0 || restored != initial {
 				t.Fatalf("terminal attributes not restored: %v", e)
+			}
+			if tc.name == "oversized" || tc.signal == syscall.SIGTERM {
+				const marker = "fresh input\n"
+				next, err := os.OpenFile(slave.Name(), os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := next.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+					next.Close()
+					t.Fatal(err)
+				}
+				if _, err := io.WriteString(master, marker); err != nil {
+					next.Close()
+					t.Fatal(err)
+				}
+				line, err := bufio.NewReader(next).ReadString('\n')
+				next.Close()
+				if err != nil || line != marker {
+					t.Fatalf("next terminal reader got %q; want %q (read error: %v)", line, marker, err)
+				}
 			}
 			slave.Close()
 			output, _ := io.ReadAll(br)

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -311,14 +313,7 @@ func (g *Gateway) Handle(ctx context.Context, i wire.Instruction, class, signer 
 }
 func appendUniqueKeys(existing, added []wire.Key) []wire.Key {
 	for _, key := range added {
-		found := false
-		for _, old := range existing {
-			if old.KID == key.KID {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !slices.ContainsFunc(existing, func(old wire.Key) bool { return old.KID == key.KID }) {
 			existing = append(existing, key)
 		}
 	}
@@ -430,10 +425,7 @@ func (g *Gateway) Run(ctx context.Context, version string) error {
 }
 
 func StateDir() string {
-	if s := os.Getenv("AIM_GATEWAY_STATE"); s != "" {
-		return s
-	}
-	return "/state"
+	return cmp.Or(os.Getenv("AIM_GATEWAY_STATE"), "/state")
 }
 
 // InitVerification also supports read-only preview; Start is exclusively live.

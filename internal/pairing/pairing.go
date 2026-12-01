@@ -76,7 +76,7 @@ func Pair(ctx context.Context, dir, version, url string, client *http.Client, pr
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return err
 	}
-	id, pins, err := readState(dir)
+	id, pins, err := readState(d)
 	if err != nil && err != errUnpaired {
 		return err
 	}
@@ -104,8 +104,7 @@ func Pair(ctx context.Context, dir, version, url string, client *http.Client, pr
 		proof, _ := wire.Canonical(body) // The proof contains only strings and an int64.
 		delete(body, "op")
 		body["signature"] = hex.EncodeToString(ed25519.Sign(id.Key, proof))
-		pins, err := post(ctx, client, url+"-recovery", body)
-		if err != errUnpaired {
+		if pins, err := post(ctx, client, url+"-recovery", body); err != errUnpaired {
 			return finish(d, pins, err)
 		}
 		delete(body, "ts")
@@ -192,8 +191,7 @@ func save(dir *os.File, name string, value any) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(value)
-	if err == nil {
+	if err = json.NewEncoder(f).Encode(value); err == nil {
 		err = f.Sync()
 	}
 	if err = errors.Join(err, f.Close()); err != nil {
@@ -222,12 +220,14 @@ func Load(dir string) (State, error) { return ReadOnlyState(dir) }
 
 func ReadOnlyState(dir string) (State, error) {
 	d, err := openDirectory(dir)
-	if err == nil {
-		d.Close()
-	} else if !os.IsNotExist(err) {
+	switch {
+	case os.IsNotExist(err):
+		return State{}, errUnpaired
+	case err != nil:
 		return State{}, err
 	}
-	id, pins, err := readState(dir)
+	defer d.Close()
+	id, pins, err := readState(d)
 	if err != nil {
 		clear(id.Key)
 		clear(id.Secret)
@@ -236,39 +236,47 @@ func ReadOnlyState(dir string) (State, error) {
 	return State{id.Key, id.Secret, pins}, nil
 }
 
-func readState(dir string) (id identity, pins Pins, err error) {
+func readState(d *os.File) (id identity, pins Pins, err error) {
+	entries, err := d.ReadDir(-1)
+	if err != nil {
+		return id, pins, err
+	}
 	files := make(map[string]bool)
-	for _, name := range []string{identityFile, completeFile, "identity.key", "secret.bin", "pins.json", lockFile} {
-		info, e := os.Lstat(filepath.Join(dir, name))
-		if e == nil && info.Mode().IsRegular() {
+	other := false
+	for _, entry := range entries {
+		switch name := entry.Name(); name {
+		case identityFile, completeFile, "identity.key", "secret.bin", "pins.json", lockFile:
+			if !entry.Type().IsRegular() {
+				return id, pins, fmt.Errorf("invalid pairing state file %s", name)
+			}
 			files[name] = true
-		} else if !os.IsNotExist(e) {
-			return id, pins, fmt.Errorf("invalid pairing state file %s", name)
+		default:
+			other = other || !entry.Type().IsRegular() || !strings.HasPrefix(name, "."+identityFile+"-")
 		}
 	}
 	switch {
 	case files[identityFile]:
-		b, e := os.ReadFile(filepath.Join(dir, identityFile))
+		b, e := os.ReadFile(filepath.Join(d.Name(), identityFile))
 		defer clear(b)
 		if e != nil || json.Unmarshal(b, &id) != nil || id.Schema != 1 || !wire.ValidUUID(id.ID) || id.ID[14] != '4' ||
 			!strings.ContainsRune("89ab", rune(id.ID[19])) || len(id.Key) != ed25519.PrivateKeySize || len(id.Secret) != 32 {
 			return identity{}, pins, errors.New("invalid saved pairing identity")
 		}
 	case files[completeFile]:
-		id.Key, err = os.ReadFile(filepath.Join(dir, "identity.key"))
+		id.Key, err = os.ReadFile(filepath.Join(d.Name(), "identity.key"))
 		if err == nil {
-			id.Secret, err = os.ReadFile(filepath.Join(dir, "secret.bin"))
+			id.Secret, err = os.ReadFile(filepath.Join(d.Name(), "secret.bin"))
 		}
 		if err != nil || len(id.Key) != ed25519.PrivateKeySize || len(id.Secret) != 32 {
 			return identity{}, pins, errors.New("invalid completed pairing identity")
 		}
-	case files["identity.key"] || files["secret.bin"] || files["pins.json"]:
-		return id, pins, errors.New("incomplete legacy pairing; restore the completed volume")
+	case other || files["identity.key"] || files["secret.bin"] || files["pins.json"]:
+		return id, pins, errors.New("incomplete gateway state; restore the completed volume")
 	}
 	if !files[completeFile] {
 		return id, pins, errUnpaired
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "pins.json"))
+	b, err := os.ReadFile(filepath.Join(d.Name(), "pins.json"))
 	if err != nil || json.Unmarshal(b, &pins) != nil || !validPins(pins) {
 		return identity{}, Pins{}, errors.New("invalid completed pairing pins")
 	}

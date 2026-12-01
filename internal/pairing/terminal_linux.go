@@ -17,6 +17,8 @@ func ioctl(fd, command uintptr, term *syscall.Termios) syscall.Errno {
 	return errno
 }
 
+const tcsetsf = 0x5404 // Linux TCSETSF restores attributes and discards unread input.
+
 // PairTerminal requires a terminal even when the volume is already paired.
 func PairTerminal(dir, version string, client *http.Client) error {
 	var term syscall.Termios
@@ -40,7 +42,7 @@ func readCode() (code []byte, err error) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	defer func() {
-		if ioctl(fd, syscall.TCSETS, &saved) != 0 || ctx.Err() != nil {
+		if ioctl(fd, tcsetsf, &saved) != 0 || ctx.Err() != nil {
 			clear(code)
 			code, err = nil, errors.New("pairing terminal interrupted or could not be restored; run aim-gateway pair again")
 		}

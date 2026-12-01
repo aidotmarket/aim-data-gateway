@@ -82,16 +82,18 @@ func execute(args []string) error {
 	if e != nil {
 		return e
 	}
-	if cmd == "approve" {
+	dir := gateway.StateDir()
+	switch cmd {
+	case "approve":
 		if !c.OfferRequiresLocalApproval {
 			fmt.Println("local approval is not required")
 			return nil
 		}
-		state, err := pairing.Load(gateway.StateDir())
+		state, err := pairing.Load(dir)
 		if err != nil {
 			return err
 		}
-		l, err := ledger.OpenForApproval(filepath.Join(gateway.StateDir(), "gateway.db"), state.Private, "gateway")
+		l, err := ledger.OpenForApproval(filepath.Join(dir, "gateway.db"), state.Private, "gateway")
 		if err != nil {
 			return err
 		}
@@ -126,16 +128,13 @@ func execute(args []string) error {
 			fmt.Printf("fid=%s listing_version_id=%s sha256=%s relative_path=%s\n", args[1], offer.lvid, offer.sha, offer.path)
 		}
 		return nil
-	}
-	if cmd == "pair" {
+	case "pair":
 		client := http.DefaultClient
 		if c.Egress.ConnectProxy != "" {
 			client = channel.ProxyClient(c.Egress.ConnectProxy)
 		}
-		return pairing.PairTerminal(gateway.StateDir(), version, client)
-	}
-	if cmd == "run" {
-		dir := gateway.StateDir()
+		return pairing.PairTerminal(dir, version, client)
+	case "run":
 		state, err := pairing.Load(dir)
 		if err != nil {
 			return err
@@ -148,7 +147,6 @@ func execute(args []string) error {
 		return g.Run(context.Background(), version)
 	}
 	if verifyPreview {
-		dir := gateway.StateDir()
 		state, err := pairing.ReadOnlyState(dir)
 		if err != nil {
 			return err
@@ -187,7 +185,7 @@ func execute(args []string) error {
 		secret, e = os.ReadFile(secretPath)
 	} else {
 		var state pairing.State
-		state, e = pairing.ReadOnlyState(gateway.StateDir())
+		state, e = pairing.ReadOnlyState(dir)
 		secret = state.Secret
 	}
 	if e != nil {

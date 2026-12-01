@@ -86,7 +86,7 @@ func crashChild(t *testing.T, dir, backend, role string, prefix ...string) *exec
 func TestPairCrashBoundaries(t *testing.T) {
 	strace, err := exec.LookPath("strace")
 	if err != nil {
-		t.Skip("strace is needed for syscall-boundary process deaths")
+		t.Fatal("strace is required for TestPairCrashBoundaries")
 	}
 	cases := []struct {
 		name, syscall string

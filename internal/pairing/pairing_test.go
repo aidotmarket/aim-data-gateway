@@ -153,6 +153,10 @@ func TestPairRecovery(t *testing.T) {
 			if !bytes.Equal(code, make([]byte, len(code))) {
 				t.Fatal("code buffer was not cleared")
 			}
+			writeFile(t, filepath.Join(dir, "gateway.db"), nil)
+			if err := os.Mkdir(filepath.Join(dir, "audit"), 0700); err != nil {
+				t.Fatal(err)
+			}
 			raw := readFile(t, filepath.Join(dir, identityFile))
 			prompt := noPrompt(t)
 			absent := loss == "before commit"
@@ -272,6 +276,58 @@ func assertCompleted(t *testing.T, dir string, expected identity) {
 	}
 }
 
+func TestPairRejectsPartiallyRestoredVolume(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		isDir bool
+	}{
+		{name: "gateway.db"},
+		{name: ".pairing-staging", isDir: true},
+		{name: "." + identityFile + "-12345", isDir: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, tc.name)
+			if tc.isDir {
+				if err := os.Mkdir(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeFile(t, path, nil)
+			}
+			err := pairWith(t, dir, func(*http.Request) (*http.Response, error) {
+				t.Fatal("partially restored volume performed remote I/O")
+				return nil, nil
+			}, noPrompt(t))
+			if err == nil || errors.Is(err, errUnpaired) {
+				t.Fatalf("expected refusal to pair a partially restored volume, got %v", err)
+			}
+			if _, err := os.Lstat(filepath.Join(dir, identityFile)); !os.IsNotExist(err) {
+				t.Fatalf("expected no identity file, got %v", err)
+			}
+			if _, err := ReadOnlyState(dir); err == nil || errors.Is(err, errUnpaired) {
+				t.Fatalf("expected read-only state to reject a partial restore, got %v", err)
+			}
+		})
+	}
+}
+
+func TestPairRestartsAbandonedIdentityWrite(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, lockFile), nil)
+	writeFile(t, filepath.Join(dir, "."+identityFile+"-12345"), []byte("{"))
+	if _, err := ReadOnlyState(dir); !errors.Is(err, errUnpaired) {
+		t.Fatalf("expected an unpaired volume, got %v", err)
+	}
+	if err := pairWith(t, dir, func(r *http.Request) (*http.Response, error) {
+		request(t, r, dir, false)
+		return pinsResponse(), nil
+	}, promptCode); err != nil {
+		t.Fatal(err)
+	}
+	assertCompleted(t, dir, savedIdentity(t, dir))
+}
+
 func TestPairCompletedVolumes(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
 		t.Run(fmt.Sprint("legacy=", legacy), func(t *testing.T) {
@@ -298,13 +354,32 @@ func TestPairCompletedVolumes(t *testing.T) {
 					}
 				}
 			}
+			writeFile(t, filepath.Join(dir, "gateway.db"), nil)
+			if err := os.Mkdir(filepath.Join(dir, "audit"), 0700); err != nil {
+				t.Fatal(err)
+			}
 			assertCompleted(t, dir, expected)
 			before, _ := os.ReadDir(dir)
-			if err := pairWith(t, dir, func(*http.Request) (*http.Response, error) {
+			reader, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close()
+			defer writer.Close()
+			stdout := os.Stdout
+			os.Stdout = writer
+			defer func() { os.Stdout = stdout }()
+			err = pairWith(t, dir, func(*http.Request) (*http.Response, error) {
 				t.Fatal("completed volume performed remote I/O")
 				return nil, nil
-			}, noPrompt(t)); err != nil {
+			}, noPrompt(t))
+			os.Stdout = stdout
+			writer.Close()
+			if err != nil {
 				t.Fatal(err)
+			}
+			if output, err := io.ReadAll(reader); err != nil || string(output) != "Already paired\n" {
+				t.Fatalf("unexpected completed pairing output: %q, %v", output, err)
 			}
 			after, _ := os.ReadDir(dir)
 			if len(after) != len(before)+btoi(legacy) {
@@ -318,7 +393,11 @@ func TestPairCompletedVolumes(t *testing.T) {
 			}
 			for _, name := range after {
 				info, err := name.Info()
-				if err != nil || info.Mode().Perm() != 0600 {
+				want := os.FileMode(0600)
+				if name.Name() == "audit" {
+					want = 0700
+				}
+				if err != nil || info.Mode().Perm() != want {
 					t.Fatalf("incorrect mode for %s", name.Name())
 				}
 			}
