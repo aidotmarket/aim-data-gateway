@@ -153,10 +153,6 @@ func TestPairRecovery(t *testing.T) {
 			if !bytes.Equal(code, make([]byte, len(code))) {
 				t.Fatal("code buffer was not cleared")
 			}
-			writeFile(t, filepath.Join(dir, "gateway.db"), nil)
-			if err := os.Mkdir(filepath.Join(dir, "audit"), 0700); err != nil {
-				t.Fatal(err)
-			}
 			raw := readFile(t, filepath.Join(dir, identityFile))
 			prompt := noPrompt(t)
 			absent := loss == "before commit"
@@ -307,6 +303,42 @@ func TestPairRejectsPartiallyRestoredVolume(t *testing.T) {
 			}
 			if _, err := ReadOnlyState(dir); err == nil || errors.Is(err, errUnpaired) {
 				t.Fatalf("expected read-only state to reject a partial restore, got %v", err)
+			}
+		})
+	}
+}
+
+func TestPairRejectsPartialRestoreWithIdentity(t *testing.T) {
+	for _, name := range []string{"gateway.db", "audit", "identity.key", "secret.bin"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			raw, err := json.Marshal(newIdentity())
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(dir, identityFile), raw)
+			path := filepath.Join(dir, name)
+			if name == "audit" {
+				if err := os.Mkdir(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeFile(t, path, nil)
+			}
+			assertIncomplete := func(err error) {
+				t.Helper()
+				if err == nil || err.Error() != "incomplete gateway state; restore the completed volume" {
+					t.Fatalf("expected incomplete gateway state, got %v", err)
+				}
+			}
+			assertIncomplete(pairWith(t, dir, func(*http.Request) (*http.Response, error) {
+				t.Fatal("partially restored volume performed remote I/O")
+				return nil, nil
+			}, noPrompt(t)))
+			_, err = ReadOnlyState(dir)
+			assertIncomplete(err)
+			if !bytes.Equal(raw, readFile(t, filepath.Join(dir, identityFile))) {
+				t.Fatal("identity changed")
 			}
 		})
 	}

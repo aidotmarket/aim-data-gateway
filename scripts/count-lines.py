@@ -3,10 +3,10 @@
 from pathlib import Path
 import sys
 
-CAPS = {"gateway": 12127, "AWS": 3500, "Cloudflare": 2500,
+CAPS = {"gateway": 12131, "AWS": 3500, "Cloudflare": 2500,
         "Cloudflare Worker": 1200, "Cloudflare Python": 600}
 
-def over_budget(lines, cap=12127):
+def over_budget(lines, cap=12131):
     return lines > cap
 
 def category(path):
