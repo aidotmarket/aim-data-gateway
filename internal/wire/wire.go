@@ -94,10 +94,26 @@ type Receipt struct {
 
 // Gateway answers use aim-<message name>+jwt as their JWS type.
 type Hello struct {
-	GatewayID string `json:"gid"`
-	Nonce     string `json:"nonce"`
-	Version   string `json:"version"`
-	Time      string `json:"ts"`
+	GatewayID    string   `json:"gid"`
+	Nonce        string   `json:"nonce"`
+	Version      string   `json:"version"`
+	Time         string   `json:"ts"`
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+type SyntheticFields struct {
+	Protocol   int    `json:"protocol"`
+	RequestSeq uint64 `json:"request_seq"`
+	GatewayID  string `json:"gateway_id"`
+	TestID     string `json:"test_id"`
+	Nonce      string `json:"nonce"`
+	DoorEpoch  int64  `json:"door_epoch"`
+	DoorURL    string `json:"door_url"`
+	Kind       string `json:"kind"`
+	Form       string `json:"form"`
+}
+type SyntheticRequest struct {
+	SyntheticFields
+	ExpiresAt int64 `json:"expires_at"`
 }
 type Description struct {
 	FileID   string   `json:"file_id"`

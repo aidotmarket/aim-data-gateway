@@ -1036,7 +1036,7 @@ func TestConnectReaderStopsAfterDeliveryError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	marker := "\t\t\tcase reads <- b:"
+	marker := "\t\t\tcase reads <- "
 	at := strings.Index(string(source), marker)
 	if at < 0 {
 		t.Fatal("reader delivery select not found")

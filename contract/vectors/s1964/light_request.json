@@ -1,0 +1,14 @@
+{
+  "synthetic_request": {
+    "door_epoch": 7,
+    "door_url": "https://door.example",
+    "expires_at": 1767225660,
+    "form": "query",
+    "gateway_id": "11111111-1111-4111-8111-111111111111",
+    "kind": "light",
+    "nonce": "88888888888888888888888888888888",
+    "protocol": 1,
+    "request_seq": 18446744073709551615,
+    "test_id": "55555555-5555-4555-8555-555555555555"
+  }
+}

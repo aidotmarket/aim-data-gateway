@@ -13,12 +13,14 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/aidotmarket/aim-data-gateway/internal/audit"
+	"github.com/aidotmarket/aim-data-gateway/internal/door"
 	"github.com/aidotmarket/aim-data-gateway/internal/pairing"
 	"github.com/aidotmarket/aim-data-gateway/internal/profile"
 	"github.com/aidotmarket/aim-data-gateway/internal/wire"
@@ -33,9 +35,12 @@ func ProxyClient(address string) *http.Client {
 	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy), DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext}}
 }
 
+var syntheticHost = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,252}$`)
+var syntheticNonce = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var hex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type Client struct {
+	Synthetic    *door.Synthetic
 	URL          string
 	HTTPClient   *http.Client
 	State        *pairing.State
@@ -186,6 +191,9 @@ func parseControl(raw []byte) (kind string, seq uint64, hash string) {
 			return "ack", seq, ""
 		}
 	}
+	if value, ok := obj["synthetic_request"]; ok {
+		return "synthetic_request", 0, string(value)
+	}
 	return "", 0, ""
 }
 func uniqueObject(raw []byte) (map[string]json.RawMessage, error) {
@@ -217,6 +225,27 @@ func uniqueObject(raw []byte) (map[string]json.RawMessage, error) {
 		return nil, errors.New("trailing control data")
 	}
 	return out, nil
+}
+
+func syntheticRequest(raw string, gid string) (req wire.SyntheticRequest, valid bool) {
+	fields, err := uniqueObject([]byte(raw))
+	const names = "protocol request_seq gateway_id test_id nonce door_epoch door_url kind form expires_at"
+	if err != nil || len(fields) != 10 || json.Unmarshal([]byte(raw), &req) != nil {
+		return req, false
+	}
+	for name := range strings.SplitSeq(names, " ") {
+		if fields[name] == nil || string(fields[name]) == "null" {
+			return req, false
+		}
+	}
+	host, https := strings.CutPrefix(req.DoorURL, "https://")
+	ip, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	dns := syntheticHost.MatchString(host) && !strings.HasSuffix(host, ".")
+	ipv6 := err == nil && ip.Is6() && ip.Zone() == "" && host == "["+ip.String()+"]"
+	return req, https && (dns || ipv6) &&
+		req.Protocol == 1 && req.RequestSeq > 0 && req.GatewayID == gid && wire.ValidUUID(gid) &&
+		wire.ValidUUID(req.TestID) && syntheticNonce.MatchString(req.Nonce) && req.DoorEpoch >= 0 && req.ExpiresAt >= 60 &&
+		(req.Kind == "full" || req.Kind == "light") && (req.Form == "header" || req.Form == "query" || req.Form == "range")
 }
 
 // sendNew sends each local sequence at most once on this connection.
@@ -263,7 +292,12 @@ func (c *Client) Connect(ctx context.Context) error {
 		if kind != "nonce" {
 			continue
 		}
-		hello, err := wire.Sign("aim-hello+jwt", "gateway", wire.Hello{GatewayID: c.pinned().GatewayID, Nonce: nonce, Version: c.Version, Time: time.Now().UTC().Format(time.RFC3339Nano)}, c.State.Private)
+		claims := wire.Hello{GatewayID: c.pinned().GatewayID, Nonce: nonce, Version: c.Version, Time: time.Now().UTC().Format(time.RFC3339Nano)}
+		if c.Synthetic != nil {
+			claims.Capabilities = []string{"synthetic_download_v1"}
+			defer c.Synthetic.Clear()
+		}
+		hello, err := wire.Sign("aim-hello+jwt", "gateway", claims, c.State.Private)
 		if err != nil {
 			return err
 		}
@@ -439,9 +473,15 @@ func (c *Client) Connect(ctx context.Context) error {
 		}
 		return nil
 	}
-	reads := make(chan []byte)
+	type received struct {
+		raw []byte
+		at  time.Time
+	}
+	var highWater uint64
+	reads := make(chan received)
 	errorsCh := make(chan error, 1)
 	go func() {
+		defer stopWork()
 		for {
 			_, b, e := ws.Read(workCtx)
 			if e != nil {
@@ -449,7 +489,7 @@ func (c *Client) Connect(ctx context.Context) error {
 				return
 			}
 			select {
-			case reads <- b:
+			case reads <- received{b, time.Now()}:
 			case <-workCtx.Done():
 				return
 			}
@@ -499,8 +539,24 @@ func (c *Client) Connect(ctx context.Context) error {
 					return err
 				}
 			}
-		case raw := <-reads:
-			kind, seq, _ := parseControl(raw)
+		case frame := <-reads:
+			raw := frame.raw
+			kind, seq, payload := parseControl(raw)
+			if kind == "synthetic_request" {
+				if req, ok := syntheticRequest(payload, c.pinned().GatewayID); ok && c.Synthetic != nil {
+					deadline := frame.at.Add(60 * time.Second)
+					if response := c.Synthetic.Begin(workCtx, deadline, req, &highWater, "gateway", c.State.Private); response != nil {
+						writeCtx, cancel := context.WithDeadline(workCtx, deadline)
+						err = ws.Write(writeCtx, websocket.MessageText, response)
+						clear(response)
+						cancel()
+						if err != nil {
+							return errors.New("synthetic commitment write failed")
+						}
+					}
+				}
+				continue
+			}
 			if kind == "ack" {
 				if seq <= c.sent && c.Delivered != nil {
 					entry, readErr := c.Log.Read(seq)
@@ -513,7 +569,7 @@ func (c *Client) Connect(ctx context.Context) error {
 				}
 				continue
 			}
-			if len(raw) == 0 || raw[0] == '{' {
+			if len(raw) == 0 || bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
 				continue
 			}
 			token := string(raw)

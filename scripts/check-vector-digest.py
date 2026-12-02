@@ -4,7 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import sys
 
-MANIFEST_SHA256 = "f2da7bd8bdd6abcd3fe590873242e2bdb6bd64717287bd1ef96c07b370f5ce9f"
+MANIFEST_SHA256 = "5d14185d1f5f476b3b5dd10d0e6adade0678c5d25e09148d9d1581d8991c766a"
 
 paths = sorted([*Path("contract/vectors").rglob("*.json"), Path("contract/census_plan_vectors.json")])
 actual = "".join(f"{sha256(p.read_bytes()).hexdigest()}  {p.as_posix()}\n" for p in paths)
