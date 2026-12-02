@@ -242,7 +242,7 @@ func readState(d *os.File) (id identity, pins Pins, err error) {
 		return id, pins, err
 	}
 	files := make(map[string]bool)
-	other := false
+	other, completionTemp := false, false
 	for _, entry := range entries {
 		switch name := entry.Name(); name {
 		case identityFile, completeFile, "identity.key", "secret.bin", "pins.json", lockFile:
@@ -251,10 +251,16 @@ func readState(d *os.File) (id identity, pins Pins, err error) {
 			}
 			files[name] = true
 		default:
+			if entry.Type().IsRegular() && (strings.HasPrefix(name, ".pins.json-") || strings.HasPrefix(name, "."+completeFile+"-")) {
+				completionTemp = true
+				continue
+			}
 			other = other || !entry.Type().IsRegular() || !strings.HasPrefix(name, "."+identityFile+"-")
 		}
 	}
 	switch {
+	case !files[completeFile] && (other || files["identity.key"] || files["secret.bin"] || ((files["pins.json"] || completionTemp) && !files[identityFile])):
+		return id, pins, errors.New("incomplete gateway state; restore the completed volume")
 	case files[identityFile]:
 		b, e := os.ReadFile(filepath.Join(d.Name(), identityFile))
 		defer clear(b)
@@ -270,8 +276,6 @@ func readState(d *os.File) (id identity, pins Pins, err error) {
 		if err != nil || len(id.Key) != ed25519.PrivateKeySize || len(id.Secret) != 32 {
 			return identity{}, pins, errors.New("invalid completed pairing identity")
 		}
-	case other || files["identity.key"] || files["secret.bin"] || files["pins.json"]:
-		return id, pins, errors.New("incomplete gateway state; restore the completed volume")
 	}
 	if !files[completeFile] {
 		return id, pins, errUnpaired
