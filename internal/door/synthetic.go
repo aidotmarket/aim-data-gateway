@@ -25,7 +25,6 @@ type Synthetic struct {
 	mu     sync.RWMutex
 	live   *syntheticObject
 }
-
 type syntheticObject struct {
 	id, form string
 	ctx      context.Context
@@ -88,9 +87,7 @@ func (s *Synthetic) release(o *syntheticObject) {
 	clear(o.body)
 	s.live = nil
 }
-
 func (s *Synthetic) Clear() { s.clear(nil) }
-
 func (s *Synthetic) clear(o *syntheticObject) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -98,33 +95,24 @@ func (s *Synthetic) clear(o *syntheticObject) {
 		s.release(s.live)
 	}
 }
-
 func (s *Synthetic) serve(w http.ResponseWriter, r *http.Request, id string) {
-	if r.ProtoMajor == 1 && r.ContentLength != 0 {
-		w.Header().Set("Connection", "close")
-	}
 	raw, err := token(r)
 	query, queryErr := url.ParseQuery(r.URL.RawQuery)
 	var presented [43]byte
 	copy(presented[:], raw)
 	expected, verifier := [sha256.Size]byte{}, sha256.Sum256(presented[:])
-	s.mu.RLock()
+	s.mu.Lock()
 	o := s.live
 	found := o != nil && o.id == id && o.ctx.Err() == nil
 	if found {
 		expected = o.verifier
 	}
-	auth := subtle.ConstantTimeCompare(expected[:], verifier[:]) == 1 && found && len(raw) == len(presented) &&
-		err == nil && queryErr == nil && len(r.Header.Values("Authorization")) <= 1
-	s.mu.RUnlock()
-	if auth {
-		s.mu.Lock()
-		if s.live == o && o.ctx.Err() == nil {
-			s.fetch(w, r, o, query.Has("t"))
-			return
-		}
-		s.mu.Unlock()
+	if subtle.ConstantTimeCompare(expected[:], verifier[:]) == 1 && found && len(raw) == len(presented) &&
+		err == nil && queryErr == nil && len(r.Header.Values("Authorization")) <= 1 && o.ctx.Err() == nil {
+		s.fetch(w, r, o, query.Has("t"))
+		return
 	}
+	s.mu.Unlock()
 	fail(w, 401, "synthetic_unauthorized")
 }
 
@@ -165,15 +153,25 @@ func (s *Synthetic) fetch(w http.ResponseWriter, r *http.Request, o *syntheticOb
 	ok := false
 	defer func() {
 		s.mu.Lock()
-		defer s.mu.Unlock()
 		o.writer = nil
+		canceled := o.ctx.Err() != nil
 		_ = ctrl.SetWriteDeadline(time.Time{})
-		_ = ctrl.SetReadDeadline(time.Time{})
-		if ok && partial && !o.second && o.ctx.Err() == nil && r.Context().Err() == nil {
+		if ok && partial && !o.second && !canceled && r.Context().Err() == nil {
 			o.second = true
-			return
+		} else {
+			s.release(o)
 		}
-		s.release(o)
+		s.mu.Unlock()
+		if canceled && r.ProtoMajor == 1 && r.ContentLength == 0 {
+			w.Header().Set("Connection", "close")
+			_ = ctrl.SetReadDeadline(time.Now())
+			// A flushed response has committed its headers and may still be pooled.
+			if conn, _, err := ctrl.Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		} else if r.ProtoMajor != 1 || r.ContentLength == 0 {
+			_ = ctrl.SetReadDeadline(time.Time{})
+		}
 	}()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="aim-gateway-test.bin"`)

@@ -40,13 +40,11 @@ type Door struct {
 
 func (d *Door) Handler() http.Handler {
 	n := d.Limit
+	if n <= 0 && d.Config != nil {
+		n = d.Config().Door.MaxConcurrentDownloads
+	}
 	if n <= 0 {
-		if d.Config != nil {
-			n = d.Config().Door.MaxConcurrentDownloads
-		}
-		if n <= 0 {
-			n = 8
-		}
+		n = 8
 	}
 	d.sem = make(chan struct{}, n)
 	return http.HandlerFunc(d.serve)
@@ -80,19 +78,23 @@ var nonceRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
 func (d *Door) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != "GET" {
+	id, synthetic := strings.CutPrefix(r.URL.Path, "/v1/synthetic/")
+	if synthetic && d.Synthetic != nil && r.ProtoMajor == 1 && r.ContentLength != 0 {
+		w.Header().Set("Connection", "close")
+		// net/http closes and may drain the request body after this handler returns.
+		defer func() { _ = http.NewResponseController(w).SetReadDeadline(time.Now()) }()
+	}
+	switch {
+	case r.Method != http.MethodGet:
 		fail(w, 405, "method_not_allowed")
 		return
-	}
-	if r.URL.Path == "/.well-known/aim-gateway" {
-		d.statement(w, r)
-		return
-	}
-	if id, ok := strings.CutPrefix(r.URL.Path, "/v1/synthetic/"); ok && d.Synthetic != nil {
+	case synthetic && d.Synthetic != nil:
 		d.Synthetic.serve(w, r, id)
 		return
-	}
-	if !strings.HasPrefix(r.URL.Path, "/v1/files/") {
+	case r.URL.Path == "/.well-known/aim-gateway":
+		d.statement(w, r)
+		return
+	case !strings.HasPrefix(r.URL.Path, "/v1/files/"):
 		fail(w, 404, "not_found")
 		return
 	}

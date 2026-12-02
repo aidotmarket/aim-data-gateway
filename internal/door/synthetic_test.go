@@ -3,6 +3,7 @@ package door
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -13,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -350,21 +352,57 @@ func (w *syntheticReadBeforeWrite) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
+type syntheticCancelAfterFlush struct {
+	http.ResponseWriter
+	cancel context.CancelFunc
+}
+
+func (w *syntheticCancelAfterFlush) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *syntheticCancelAfterFlush) FlushError() error {
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	w.cancel()
+	return err
+}
+
 func TestSyntheticStalledHTTP1RequestBody(t *testing.T) {
-	for _, mode := range []string{"skip drain", "expiry", "parent cancel", "concurrent 409"} {
+	for _, mode := range []string{"authorized", "unauthorized", "method rejected", "cancel after flush", "expiry", "parent cancel", "concurrent 409"} {
 		t.Run(mode, func(t *testing.T) {
 			s := &Synthetic{}
-			h := (&Door{Synthetic: s}).Handler()
+			server := (&Door{Synthetic: s}).Server("")
+			h := server.Handler
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			started, finished := make(chan struct{}), make(chan struct{})
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			method, status := "GET", http.StatusOK
+			switch mode {
+			case "unauthorized":
+				status = http.StatusUnauthorized
+			case "method rejected":
+				method, status = "POST", http.StatusMethodNotAllowed
+			}
+			drainsBeforeWrite := mode == "expiry" || mode == "parent cancel" || mode == "concurrent 409"
+			body := "Content-Length: 100\r\n\r\nx"
+			if mode == "cancel after flush" {
+				body = "\r\n"
+			}
+			server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				defer close(finished)
-				if mode != "skip drain" {
+				switch {
+				case drainsBeforeWrite:
 					w = &syntheticReadBeforeWrite{ResponseWriter: w, body: r.Body, started: started}
+				case mode == "cancel after flush":
+					w = &syntheticCancelAfterFlush{ResponseWriter: w, cancel: cancel}
 				}
 				h.ServeHTTP(w, r)
-			}))
+			})
+			port := cmp.Or(os.Getenv("KD_BRIDGE_PORT_BASE"), "0")
+			listener, err := net.Listen("tcp4", "127.0.0.1:"+port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := &httptest.Server{Listener: listener, Config: server}
+			srv.Start()
 			defer srv.Close()
 			dialer := net.Dialer{Timeout: 3 * time.Second}
 			conn, err := dialer.DialContext(ctx, "tcp", srv.Listener.Addr().String())
@@ -383,20 +421,32 @@ func TestSyntheticStalledHTTP1RequestBody(t *testing.T) {
 			secret, _ := syntheticFixture(t, s, ctx, deadline, "light", "header", &seq)
 			s.mu.RLock()
 			object := s.live
-			body := object.body
+			objectBody := object.body
 			s.mu.RUnlock()
-			if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: synthetic.test\r\nAuthorization: Bearer %s\r\nContent-Length: 100\r\n\r\n", syntheticPath, secret); err != nil {
+			presented := secret
+			if status == http.StatusUnauthorized {
+				presented = "invalid"
+			}
+			if _, err := fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: synthetic.test\r\nAuthorization: Bearer %s\r\n%s", method, syntheticPath, presented, body); err != nil {
 				t.Fatal(err)
 			}
-			if mode == "skip drain" {
-				resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if !drainsBeforeWrite {
+				reader := bufio.NewReader(conn)
+				resp, err := http.ReadResponse(reader, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer resp.Body.Close()
 				n, err := io.Copy(io.Discard, resp.Body)
-				if resp.StatusCode != 200 || !resp.Close || n != 4096 || err != nil {
+				if resp.StatusCode != status || mode != "cancel after flush" && !resp.Close || err != nil || status == http.StatusOK && n != 4096 {
 					t.Fatalf("response with stalled request body: status=%d close=%t bytes=%d error=%v", resp.StatusCode, resp.Close, n, err)
+				}
+				if _, err := reader.ReadByte(); err != io.EOF {
+					t.Fatalf("waiting for server to close the connection: got %v, want EOF", err)
+				}
+				if status != http.StatusOK {
+					s.Clear()
+					return
 				}
 			} else {
 				select {
@@ -420,7 +470,7 @@ func TestSyntheticStalledHTTP1RequestBody(t *testing.T) {
 				t.Fatal("handler retained its writer while the request body was stalled")
 			}
 			s.mu.RLock()
-			cleared := s.live == nil && object.writer == nil && object.verifier == [sha256.Size]byte{} && bytes.Equal(body, make([]byte, len(body)))
+			cleared := s.live == nil && object.writer == nil && object.verifier == [sha256.Size]byte{} && bytes.Equal(objectBody, make([]byte, len(objectBody)))
 			s.mu.RUnlock()
 			if !cleared {
 				t.Fatal("stalled request retained the synthetic slot or data")
