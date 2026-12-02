@@ -11,6 +11,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
@@ -18,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aidotmarket/aim-data-gateway/internal/door"
 	"github.com/aidotmarket/aim-data-gateway/internal/ids"
 	"github.com/aidotmarket/aim-data-gateway/internal/inventory"
 	"github.com/aidotmarket/aim-data-gateway/internal/profile"
@@ -471,5 +474,110 @@ func newAnswer(kind string) any {
 		return new(wire.OfferAck)
 	default:
 		return new(wire.GatewayError)
+	}
+}
+
+func TestVectorsS1964(t *testing.T) {
+	read := func(name string, out any) {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join("vectors/s1964", name+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var hello vector
+	read("hello", &hello)
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x42}, ed25519.SeedSize))
+	pub := key.Public().(ed25519.PublicKey)
+	keys := map[string]ed25519.PublicKey{"gateway": pub}
+	payload := wire.Hello{GatewayID: gate, Nonce: sha, Time: "2026-01-01T00:00:00Z", Version: "1.0.0", Capabilities: []string{"synthetic_download_v1"}}
+	jws, err := wire.Sign("aim-hello+jwt", "gateway", payload, key)
+	canonical, canonicalErr := wire.Canonical(payload)
+	if err != nil || canonicalErr != nil || jws != hello.Token || string(canonical) != hello.Canonical ||
+		hello.TestOnlySeedHex != hex.EncodeToString(key.Seed()) || hello.TestOnlyPublicHex != hex.EncodeToString(pub) {
+		t.Fatal("C4 hello golden drift")
+	}
+
+	var highWater uint64
+	for _, tc := range []struct {
+		kind string
+		size int
+		seq  uint64
+	}{{"full", 65536, 1}, {"light", 4096, ^uint64(0)}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			var requestFrame struct {
+				Request wire.SyntheticRequest `json:"synthetic_request"`
+			}
+			read(tc.kind+"_request", &requestFrame)
+			req := requestFrame.Request
+			if req.GatewayID != gate || req.Protocol != 1 || req.RequestSeq != tc.seq || req.Kind != tc.kind {
+				t.Fatal("unexpected request vector")
+			}
+			const prefix = "aim-gateway/synthetic/v1\n"
+			random := make([]byte, tc.size-len(prefix)+32)
+			for i := range random {
+				random[i] = byte(i % 251)
+			}
+			s := &door.Synthetic{Random: bytes.NewReader(random)}
+			defer s.Clear()
+			raw := s.Begin(t.Context(), time.Now().Add(time.Minute), req, &highWater, "gateway", key)
+			var want, got map[string]string
+			read(tc.kind+"_commitment", &want)
+			if err := json.Unmarshal(raw, &got); err != nil || len(got) != 1 || got["synthetic_commitment"] != want["synthetic_commitment"] {
+				t.Fatal("signed synthetic commitment golden drift")
+			}
+			var claims struct {
+				wire.SyntheticFields
+				Size   int    `json:"size_bytes"`
+				SHA    string `json:"sha256"`
+				Secret string `json:"fetch_secret"`
+				IAT    int64  `json:"iat"`
+				EXP    int64  `json:"exp"`
+			}
+			if err := wire.Verify(got["synthetic_commitment"], "aim-synthetic+jwt", keys, &claims); err != nil {
+				t.Fatal(err)
+			}
+			if claims.SyntheticFields != req.SyntheticFields || claims.Size != tc.size || claims.IAT != req.ExpiresAt-60 ||
+				claims.EXP != req.ExpiresAt || claims.Secret != base64.RawURLEncoding.EncodeToString(random[len(random)-32:]) {
+				t.Fatal("commitment requests, limits or credential drift")
+			}
+
+			handler := (&door.Door{Synthetic: s}).Handler()
+			path := "/v1/synthetic/" + req.TestID
+			fetch := func(query bool, rangeValue string, status int) []byte {
+				t.Helper()
+				url := path
+				if query {
+					url += "?t=" + claims.Secret
+				}
+				r := httptest.NewRequest("GET", url, nil)
+				if !query {
+					r.Header.Set("Authorization", "Bearer "+claims.Secret)
+				}
+				if rangeValue != "" {
+					r.Header.Set("Range", rangeValue)
+				}
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, r)
+				if w.Code != status {
+					t.Fatalf("fetch status %d, want %d", w.Code, status)
+				}
+				return w.Body.Bytes()
+			}
+			var body []byte
+			if req.Form == "range" {
+				body = append(fetch(false, "bytes=0-32767", http.StatusPartialContent), fetch(true, "bytes=-32768", http.StatusPartialContent)...)
+			} else {
+				body = fetch(true, "", http.StatusOK)
+			}
+			if len(body) != tc.size || wire.Digest(body) != claims.SHA || string(body[:len(prefix)]) != prefix ||
+				!bytes.Equal(body[len(prefix):], random[:len(random)-32]) {
+				t.Fatal("served bytes differ from vector preimage")
+			}
+		})
 	}
 }

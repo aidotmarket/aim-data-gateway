@@ -12,7 +12,7 @@ The customer mounts `/config/gateway.toml` read-only, `/sources/<name>` read-onl
 
 - **Phase 1, automatic:** opaque gateway-keyed file ids, neutral or customer-configured display aliases, size, media type, timestamps, and gateway-keyed content commitments. No raw SHA-256, path, file name, directory name, or column name is sent.
 - **Phase 2, one file after the seller confirms:** the raw SHA-256, renamed and filtered column names, inferred types, row count, null rates rounded to 5%, and bucketed distinct counts. No cell values, minima, maxima, top values, or free text are sent.
-- **Operations:** signed `hello`, inventory/description, offer and prepare acknowledgements, revocation acknowledgements, cumulative receipts, `canary_result`, errors, and the gateway's signed audit entries. See [outbound messages](outbound-messages.md) for vector examples. The audit view shows the exact sent bodies.
+- **Operations:** signed `hello`, inventory/description, offer and prepare acknowledgements, revocation acknowledgements, cumulative receipts, `canary_result`, errors, and the gateway's signed audit entries. See [outbound messages](outbound-messages.md) for vector examples. The audit view shows the exact audited bodies.
 - **Public sample exception:** a separately authorized seller action on the website may publish selected sample bytes under the platform sample limits. It is not part of automatic gateway metadata.
 
 File bytes do not go to ai.market during delivery. They leave the host only through the seller-controlled door to the authorized buyer. The buyer's browser verifies downloaded bytes locally against the listing SHA-256; it does not upload the file for verification.
@@ -21,7 +21,15 @@ File bytes do not go to ai.market during delivery. They leave the host only thro
 
 The only successful outbound destination from the gateway is `api.ai.market:443`, directly or by HTTP CONNECT through the customer's allowlisting proxy. The gateway also attempts canary DNS resolution under the ai.market canary zone and TLS connection to `egress-canary.ai.market:443`; both must fail. A successful canary makes the installation unsupported and blocks new permissions. The customer must enforce deny-all egress except the control destination, including the documented DNS restriction.
 
-The only inbound gateway port is the internal HTTP door. The seller's reverse proxy terminates HTTPS for buyer downloads and ai.market's periodic signed door probe. There is no inbound management UI, tunnel, telemetry endpoint, or auto-update channel.
+The only inbound gateway port is the internal HTTP door. The seller's reverse proxy terminates HTTPS for buyer downloads, ai.market's periodic signed door probe, and synthetic download tests. There is no inbound management UI, tunnel, telemetry endpoint, or auto-update channel.
+
+## Synthetic download test
+
+A capable gateway accepts an unsigned `synthetic_request` after hello and resume on its authenticated control socket. The socket owner supplies the gateway id, test id, nonce, door epoch and normalized HTTPS origin, server expiry, form, size class and a connection-local sequence. The gateway signs a commitment to a fixed-size random object in memory and replies on the same socket. The door URL is carried as a signed binding for the worker.
+
+The outside worker fetches `GET /v1/synthetic/{test_id}` through the seller's TLS proxy. Header and query tests each use one GET. Range tests use a bearer header for the first half and the query credential for the second half. The worker verifies the SHA-256 over the delivered object, including both halves in order for Range. One 65,536-byte full object or 4,096-byte light object can be live at a time. The gateway clears it on completion, cancellation, control disconnect or expiry. Its 60-second monotonic lifetime begins at control receipt and never extends across Range legs.
+
+S1964 §4.1 excludes this exchange from S1741 §6.4 and §7 persistence. The gateway keeps request contents, the secret, commitment and body out of `/state/audit`, the SQLite ledger, logs and the filesystem. The route reads no seller sources and produces no purchase serves or receipts. Proxy logs must redact both the Authorization header and the `t` query credential.
 
 ## Verification flow
 

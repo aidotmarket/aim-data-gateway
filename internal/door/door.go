@@ -25,6 +25,7 @@ import (
 )
 
 type Door struct {
+	Synthetic             *Synthetic
 	Ledger                *ledger.Ledger
 	Config                func() config.Config
 	GatewayID             string
@@ -39,13 +40,11 @@ type Door struct {
 
 func (d *Door) Handler() http.Handler {
 	n := d.Limit
+	if n <= 0 && d.Config != nil {
+		n = d.Config().Door.MaxConcurrentDownloads
+	}
 	if n <= 0 {
-		if d.Config != nil {
-			n = d.Config().Door.MaxConcurrentDownloads
-		}
-		if n <= 0 {
-			n = 8
-		}
+		n = 8
 	}
 	d.sem = make(chan struct{}, n)
 	return http.HandlerFunc(d.serve)
@@ -79,15 +78,23 @@ var nonceRE = regexp.MustCompile(`^[0-9a-f]{32}$`)
 func (d *Door) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != "GET" {
+	id, synthetic := strings.CutPrefix(r.URL.Path, "/v1/synthetic/")
+	if synthetic && d.Synthetic != nil && r.ProtoMajor == 1 && r.ContentLength != 0 {
+		w.Header().Set("Connection", "close")
+		// net/http closes and may drain the request body after this handler returns.
+		defer func() { _ = http.NewResponseController(w).SetReadDeadline(time.Now()) }()
+	}
+	switch {
+	case r.Method != http.MethodGet:
 		fail(w, 405, "method_not_allowed")
 		return
-	}
-	if r.URL.Path == "/.well-known/aim-gateway" {
+	case synthetic && d.Synthetic != nil:
+		d.Synthetic.serve(w, r, id)
+		return
+	case r.URL.Path == "/.well-known/aim-gateway":
 		d.statement(w, r)
 		return
-	}
-	if !strings.HasPrefix(r.URL.Path, "/v1/files/") {
+	case !strings.HasPrefix(r.URL.Path, "/v1/files/"):
 		fail(w, 404, "not_found")
 		return
 	}
@@ -151,14 +158,14 @@ func token(r *http.Request) (string, error) {
 	}
 	return "", errors.New("missing token")
 }
-func parseRange(s string, size int64) (int64, int64, bool, error) {
+func parseRange(s string, size int64, strict bool) (int64, int64, bool, error) {
 	if size <= 0 {
 		return 0, 0, false, errors.New("empty file")
 	}
 	if s == "" {
 		return 0, size - 1, false, nil
 	}
-	if !strings.HasPrefix(s, "bytes=") || strings.Contains(s, ",") {
+	if !strings.HasPrefix(s, "bytes=") || strings.Contains(s, ",") || strict && strings.Contains(s, "+") {
 		return 0, 0, false, errors.New("invalid range")
 	}
 	v := strings.TrimPrefix(s, "bytes=")
@@ -168,7 +175,7 @@ func parseRange(s string, size int64) (int64, int64, bool, error) {
 	}
 	if a == "" {
 		n, e := strconv.ParseInt(b, 10, 64)
-		if e != nil || n <= 0 {
+		if e != nil || n <= 0 || strict && n > size {
 			return 0, 0, false, errors.New("invalid suffix")
 		}
 		return max(0, size-n), size - 1, true, nil
@@ -180,7 +187,7 @@ func parseRange(s string, size int64) (int64, int64, bool, error) {
 	end := size - 1
 	if b != "" {
 		end, e = strconv.ParseInt(b, 10, 64)
-		if e != nil || end < start {
+		if e != nil || end < start || strict && end >= size {
 			return 0, 0, false, errors.New("invalid end")
 		}
 		end = min(end, size-1)
@@ -283,7 +290,7 @@ func (d *Door) download(w http.ResponseWriter, r *http.Request, fid string) {
 		w.WriteHeader(200)
 		return
 	}
-	start, end, partial, e := parseRange(r.Header.Get("Range"), f.Size)
+	start, end, partial, e := parseRange(r.Header.Get("Range"), f.Size, false)
 	if e != nil {
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", f.Size))
 		fail(w, 416, "invalid_range")

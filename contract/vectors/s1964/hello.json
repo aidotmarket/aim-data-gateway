@@ -1,0 +1,17 @@
+{
+  "canonical": "{\"capabilities\":[\"synthetic_download_v1\"],\"gid\":\"11111111-1111-4111-8111-111111111111\",\"nonce\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ts\":\"2026-01-01T00:00:00Z\",\"version\":\"1.0.0\"}",
+  "expected_verdict": "valid",
+  "input": {
+    "capabilities": [
+      "synthetic_download_v1"
+    ],
+    "gid": "11111111-1111-4111-8111-111111111111",
+    "nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "ts": "2026-01-01T00:00:00Z",
+    "version": "1.0.0"
+  },
+  "label": "TEST ONLY - synthetic golden vector",
+  "test_only_public_hex": "2152f8d19b791d24453242e15f2eab6cb7cffa7b6a5ed30097960e069881db12",
+  "test_only_seed_hex": "4242424242424242424242424242424242424242424242424242424242424242",
+  "token": "eyJhbGciOiJFZERTQSIsImtpZCI6ImdhdGV3YXkiLCJ0eXAiOiJhaW0taGVsbG8rand0In0.eyJjYXBhYmlsaXRpZXMiOlsic3ludGhldGljX2Rvd25sb2FkX3YxIl0sImdpZCI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSIsIm5vbmNlIjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsInRzIjoiMjAyNi0wMS0wMVQwMDowMDowMFoiLCJ2ZXJzaW9uIjoiMS4wLjAifQ.WA9g8kQrA23dI3KKf4Ck2DkUYLgjpE6xLnLztx8CumLxxo0N6th99o6gAKTz2PXBw2QUWg8vCTkF21m_taQcDQ"
+}

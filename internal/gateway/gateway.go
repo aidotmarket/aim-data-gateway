@@ -346,7 +346,8 @@ func (g *Gateway) Run(ctx context.Context, version string) error {
 		return err
 	}
 	g.permissionKeys = permissionKeys
-	d := &door.Door{Ledger: g.Ledger, Config: func() config.Config { return g.Config }, GatewayID: g.State.Pins.GatewayID, PermissionKeyProvider: func() map[string]ed25519.PublicKey {
+	synthetic := &door.Synthetic{}
+	d := &door.Door{Synthetic: synthetic, Ledger: g.Ledger, Config: func() config.Config { return g.Config }, GatewayID: g.State.Pins.GatewayID, PermissionKeyProvider: func() map[string]ed25519.PublicKey {
 		g.keyMu.RLock()
 		defer g.keyMu.RUnlock()
 		keys := make(map[string]ed25519.PublicKey, len(g.permissionKeys))
@@ -380,7 +381,8 @@ func (g *Gateway) Run(ctx context.Context, version string) error {
 	go func() { serverErr <- health.ListenAndServe() }()
 	defer server.Shutdown(context.Background())
 	defer health.Shutdown(context.Background())
-	client := &channel.Client{State: &g.State, Log: g.Log, Version: version, Handle: g.Handle, Complete: func(ctx context.Context, iid string) error { _, err := g.Ledger.Seen(ctx, iid); return err }, Scan: g.Scan, Poll: g.Poll, Delivered: g.Delivered, Reconcile: g.Reconcile}
+	defer synthetic.Clear()
+	client := &channel.Client{Synthetic: synthetic, State: &g.State, Log: g.Log, Version: version, Handle: g.Handle, Complete: func(ctx context.Context, iid string) error { _, err := g.Ledger.Seen(ctx, iid); return err }, Scan: g.Scan, Poll: g.Poll, Delivered: g.Delivered, Reconcile: g.Reconcile}
 	if g.Verifier != nil {
 		client.Verification = g.VerificationControl
 		client.VerificationRefused = g.Verifier.QueueRefusal
@@ -417,6 +419,7 @@ func (g *Gateway) Run(ctx context.Context, version string) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case err = <-serverErr:
+		cancel()
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}

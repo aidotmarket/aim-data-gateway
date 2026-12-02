@@ -200,6 +200,9 @@ func TestDialSites(t *testing.T) {
 		"internal/door/door.go:statement:r.URL.Query().Get",
 		// Door request header lookup, not outbound traffic.
 		"internal/door/door.go:token:r.Header.Get",
+		// Inbound synthetic bearer and Range header lookups.
+		"internal/door/synthetic.go:fetch:r.Header.Get",
+		"internal/door/synthetic.go:fetch:r.Header.Get",
 		// Pairing and recovery POST to api.ai.market without redirects.
 		"internal/pairing/pairing.go:post:copyClient.Do",
 		"internal/pairing/pairing.go:post:http.Client",
