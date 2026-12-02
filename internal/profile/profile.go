@@ -7,14 +7,12 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/csv"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"math/bits"
-	"os"
 	"sort"
 	"strconv"
 	"time"
@@ -166,26 +164,47 @@ func FileContext(ctx context.Context, r inventory.Record, rule config.Columns) (
 	if e := checkDeadline(ctx); e != nil {
 		return Description{}, e
 	}
-	sha := hex.EncodeToString(r.SHA256[:])
 	switch r.Phase1.MediaType {
 	case "text/csv", "text/tab-separated-values", "application/x-ndjson", "application/vnd.apache.parquet":
 	default:
-		return opaque(sha), nil
+		return opaque(inventory.SHAHex(r)), nil
 	}
 	f, e := r.Open()
 	if e != nil {
 		return Description{}, e
 	}
 	defer f.Close()
-	stop := context.AfterFunc(ctx, func() { f.Close() })
+	stop := context.AfterFunc(ctx, func() { _ = f.Close() })
 	defer stop()
+	d, e := fileFromReader(ctx, r, rule, f)
+	if timeout := checkDeadline(ctx); timeout != nil {
+		return Description{}, timeout
+	}
+	return d, e
+}
+
+func fileFromReader(ctx context.Context, r inventory.Record, rule config.Columns, source profileSource) (Description, error) {
+	f, e := newVerifiedReader(ctx, source, r)
+	if e != nil {
+		return Description{}, e
+	}
+	sha := inventory.SHAHex(r)
+	var d Description
 	switch r.Phase1.MediaType {
 	case "application/x-ndjson":
-		return jsonLines(ctx, f, rule, sha)
+		d, e = jsonLines(ctx, f, rule, sha)
 	case "application/vnd.apache.parquet":
-		return parquetFile(ctx, f, rule, sha)
+		d, e = parquetFile(ctx, f, rule, sha)
+	default:
+		d, e = delimited(ctx, f, r.Phase1.MediaType, rule, sha)
 	}
-	return delimited(ctx, f, r.Phase1.MediaType, rule, sha)
+	if e == nil {
+		e = f.verify()
+	}
+	if e != nil {
+		return Description{}, e
+	}
+	return d, nil
 }
 func opaque(sha string) Description { return Description{SHA256: sha, Columns: []Column{}} }
 
@@ -326,7 +345,7 @@ func jsonLines(ctx context.Context, f io.Reader, rule config.Columns, sha string
 	}
 	return describe(cols, rows, rule, sha), nil
 }
-func parquetFile(ctx context.Context, f *os.File, rule config.Columns, sha string) (Description, error) {
+func parquetFile(ctx context.Context, f *verifiedReader, rule config.Columns, sha string) (Description, error) {
 	pf, e := file.NewParquetReader(f)
 	if e != nil {
 		return Description{}, e
