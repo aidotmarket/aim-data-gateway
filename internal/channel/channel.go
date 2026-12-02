@@ -35,7 +35,7 @@ func ProxyClient(address string) *http.Client {
 	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy), DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext}}
 }
 
-var syntheticHost = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,252}$`)
+var syntheticHost = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$`)
 var syntheticNonce = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var hex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -240,7 +240,7 @@ func syntheticRequest(raw string, gid string) (req wire.SyntheticRequest, valid 
 	}
 	host, https := strings.CutPrefix(req.DoorURL, "https://")
 	ip, err := netip.ParseAddr(strings.Trim(host, "[]"))
-	dns := syntheticHost.MatchString(host) && !strings.HasSuffix(host, ".")
+	dns := len(host) <= 253 && syntheticHost.MatchString(host)
 	ipv6 := err == nil && ip.Is6() && ip.Zone() == "" && host == "["+ip.String()+"]"
 	return req, https && (dns || ipv6) &&
 		req.Protocol == 1 && req.RequestSeq > 0 && req.GatewayID == gid && wire.ValidUUID(gid) &&

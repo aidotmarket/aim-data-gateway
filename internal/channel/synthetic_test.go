@@ -74,6 +74,7 @@ func TestSyntheticStrictControl(t *testing.T) {
 			"https://name@door.example", "https://door.example:443", "https://door.example:8443",
 			"https://door.example:", "https://door.example.", "https://[door.example]", "https://bücher.example",
 			"https://[2001:0db8::1]", "https://[fe80::1%25eth0]", " https://door.example",
+			"https://a..example.com", "https://a." + strings.Repeat("b", 64) + ".example.com",
 		},
 	} {
 		for _, value := range bad {
@@ -86,7 +87,7 @@ func TestSyntheticStrictControl(t *testing.T) {
 			})
 		}
 	}
-	for _, origin := range []string{"https://xn--bcher-kva.example", "https://203.0.113.1", "https://[2001:db8::1]"} {
+	for _, origin := range []string{"https://xn--bcher-kva.example", "https://203.0.113.1", "https://[2001:db8::1]", "https://a." + strings.Repeat("b", 63) + ".example.com"} {
 		valid["door_url"] = origin
 		valid["request_seq"] = uint64(math.MaxUint64)
 		if req, ok := syntheticRequest(encode(valid), syntheticGateway); !ok || req.RequestSeq != math.MaxUint64 {
@@ -165,10 +166,13 @@ func TestSyntheticChannelLifecycle(t *testing.T) {
 				}
 				return true
 			}
-			dispatch := func(seq uint64, form string) bool {
+			dispatch := func(seq uint64, form string, origins ...string) bool {
 				fields := syntheticControl()
 				fields["request_seq"] = seq
 				fields["form"] = form
+				if len(origins) > 0 {
+					fields["door_url"] = origins[0]
+				}
 				body, _ := json.Marshal(map[string]any{"synthetic_request": fields})
 				return send(body)
 			}
@@ -187,7 +191,8 @@ func TestSyntheticChannelLifecycle(t *testing.T) {
 				if err != nil || json.Unmarshal(raw, &frame) != nil || len(frame) != 1 ||
 					wire.Verify(frame["synthetic_commitment"], "aim-synthetic+jwt", keys, &claims) != nil ||
 					claims.RequestSeq != seq || claims.IAT != 0 || claims.EXP != 60 || claims.Size != 4096 ||
-					claims.GatewayID != syntheticGateway || claims.TestID != syntheticTest || len(claims.Secret) != 43 || len(claims.Digest) != 64 {
+					claims.GatewayID != syntheticGateway || claims.TestID != syntheticTest || claims.DoorURL != "https://door.example" ||
+					len(claims.Secret) != 43 || len(claims.Digest) != 64 {
 					t.Errorf("missing valid commitment for sequence %d: %v", seq, err)
 					return ""
 				}
@@ -212,7 +217,9 @@ func TestSyntheticChannelLifecycle(t *testing.T) {
 				}
 				return
 			}
-			if !dispatch(1, "header") {
+			// An invalid origin must leave sequence 1 and the slot available for the valid request.
+			if !dispatch(1, "header", "https://a..example.com") ||
+				!dispatch(1, "header", "https://a."+strings.Repeat("b", 64)+".example.com") || !dispatch(1, "header") {
 				return
 			}
 			first := read(1)

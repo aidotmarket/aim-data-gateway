@@ -1,6 +1,7 @@
 package door
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -8,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -111,6 +114,9 @@ func TestSyntheticFormsAndIntegrity(t *testing.T) {
 				for _, second := range []string{fmt.Sprintf("%d-%d", half, kind.size-1), fmt.Sprintf("%d-", half), fmt.Sprintf("-%d", half)} {
 					secret, digest := syntheticFixture(t, s, t.Context(), time.Now().Add(time.Minute), kind.name, form, &seq)
 					a := syntheticCall(h, syntheticHTTP("GET", syntheticPath, secret, "header", fmt.Sprintf("bytes=0-%d", half-1)))
+					if w := syntheticCall(h, syntheticHTTP("GET", syntheticPath, secret, "header", "bytes="+second)); w.Code != 401 {
+						t.Fatalf("header transport for valid second leg returned %d", w.Code)
+					}
 					b := syntheticCall(h, syntheticHTTP("GET", syntheticPath, secret, "query", "bytes="+second))
 					assertSyntheticResponse(t, a, 206, half, fmt.Sprintf("bytes 0-%d/%d", half-1, kind.size))
 					assertSyntheticResponse(t, b, 206, half, fmt.Sprintf("bytes %d-%d/%d", half, kind.size-1, kind.size))
@@ -172,6 +178,24 @@ func TestSyntheticInvalidRangeConsumes(t *testing.T) {
 			}
 		})
 	}
+	t.Run("verbatim first leg replay", func(t *testing.T) {
+		secret, _ := syntheticFixture(t, s, t.Context(), time.Now().Add(time.Minute), "light", "range", &seq)
+		if w := syntheticCall(h, syntheticHTTP("GET", syntheticPath, secret, "query", "bytes=0-2047")); w.Code != 401 {
+			t.Fatalf("query transport for first leg returned %d", w.Code)
+		}
+		firstLeg := func() *http.Request {
+			return syntheticHTTP("GET", syntheticPath, secret, "header", "bytes=0-2047")
+		}
+		assertSyntheticResponse(t, syntheticCall(h, firstLeg()), 206, 2048, "bytes 0-2047/4096")
+		w := syntheticCall(h, firstLeg())
+		if w.Code != 416 || w.Header().Get("Content-Range") != "bytes */4096" || !strings.Contains(w.Body.String(), `"code":"invalid_range"`) {
+			t.Fatalf("replayed Range response %d %v %s", w.Code, w.Header(), w.Body)
+		}
+		w = syntheticCall(h, syntheticHTTP("GET", syntheticPath, secret, "query", "bytes=2048-"))
+		if w.Code != 401 || !strings.Contains(w.Body.String(), `"code":"synthetic_unauthorized"`) {
+			t.Fatalf("leg 2 after replay returned %d %s", w.Code, w.Body)
+		}
+	})
 }
 
 func TestSyntheticAuthorizationAndZeroAccounting(t *testing.T) {
@@ -307,6 +331,146 @@ func TestSyntheticConcurrentCancellation(t *testing.T) {
 			}
 		})
 	}
+}
+
+type syntheticReadBeforeWrite struct {
+	http.ResponseWriter
+	body    io.Reader
+	started chan struct{}
+}
+
+func (w *syntheticReadBeforeWrite) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *syntheticReadBeforeWrite) Write(p []byte) (int, error) {
+	// Model a wrapper that drains the HTTP/1 body before sending the response.
+	close(w.started)
+	if _, err := io.Copy(io.Discard, w.body); err != nil {
+		return 0, err
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func TestSyntheticStalledHTTP1RequestBody(t *testing.T) {
+	for _, mode := range []string{"skip drain", "expiry", "parent cancel", "concurrent 409"} {
+		t.Run(mode, func(t *testing.T) {
+			s := &Synthetic{}
+			h := (&Door{Synthetic: s}).Handler()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			started, finished := make(chan struct{}), make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(finished)
+				if mode != "skip drain" {
+					w = &syntheticReadBeforeWrite{ResponseWriter: w, body: r.Body, started: started}
+				}
+				h.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			dialer := net.Dialer{Timeout: 3 * time.Second}
+			conn, err := dialer.DialContext(ctx, "tcp", srv.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(time.Minute)
+			if mode == "expiry" {
+				deadline = time.Now().Add(time.Second)
+			}
+			var seq uint64
+			secret, _ := syntheticFixture(t, s, ctx, deadline, "light", "header", &seq)
+			s.mu.RLock()
+			object := s.live
+			body := object.body
+			s.mu.RUnlock()
+			if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: synthetic.test\r\nAuthorization: Bearer %s\r\nContent-Length: 100\r\n\r\n", syntheticPath, secret); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "skip drain" {
+				resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				n, err := io.Copy(io.Discard, resp.Body)
+				if resp.StatusCode != 200 || !resp.Close || n != 4096 || err != nil {
+					t.Fatalf("response with stalled request body: status=%d close=%t bytes=%d error=%v", resp.StatusCode, resp.Close, n, err)
+				}
+			} else {
+				select {
+				case <-started:
+				case <-time.After(3 * time.Second):
+					t.Fatal("writer never reached the stalled body read")
+				}
+				switch mode {
+				case "parent cancel":
+					cancel()
+				case "concurrent 409":
+					w := syntheticCall(h, syntheticHTTP("GET", syntheticPath, secret, "header"))
+					if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"synthetic_busy"`) {
+						t.Fatalf("authenticated collision returned %d %s", w.Code, w.Body)
+					}
+				}
+			}
+			select {
+			case <-finished:
+			case <-time.After(3 * time.Second):
+				t.Fatal("handler retained its writer while the request body was stalled")
+			}
+			s.mu.RLock()
+			cleared := s.live == nil && object.writer == nil && object.verifier == [sha256.Size]byte{} && bytes.Equal(body, make([]byte, len(body)))
+			s.mu.RUnlock()
+			if !cleared {
+				t.Fatal("stalled request retained the synthetic slot or data")
+			}
+			syntheticFixture(t, s, t.Context(), time.Now().Add(time.Minute), "light", "header", &seq)
+			s.Clear()
+		})
+	}
+}
+
+type syntheticPanicWriter struct {
+	*httptest.ResponseRecorder
+	readReset, writeReset bool
+}
+
+func (w *syntheticPanicWriter) Write([]byte) (int, error) { panic("response write") }
+
+func (w *syntheticPanicWriter) SetReadDeadline(deadline time.Time) error {
+	w.readReset = deadline.IsZero()
+	return nil
+}
+
+func (w *syntheticPanicWriter) SetWriteDeadline(deadline time.Time) error {
+	w.writeReset = deadline.IsZero()
+	return nil
+}
+
+func TestSyntheticPanicReleasesWriter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Synthetic{}
+		h := (&Door{Synthetic: s}).Handler()
+		var seq uint64
+		secret, _ := syntheticFixture(t, s, t.Context(), time.Now().Add(time.Minute), "light", "header", &seq)
+		object := s.live
+		body := object.body
+		w := &syntheticPanicWriter{ResponseRecorder: httptest.NewRecorder()}
+		func() {
+			defer func() {
+				if recover() != "response write" {
+					t.Error("expected response write panic")
+				}
+			}()
+			h.ServeHTTP(w, syntheticHTTP("GET", syntheticPath, secret, "header"))
+		}()
+		synctest.Wait()
+		if !w.readReset || !w.writeReset || s.live != nil || object.writer != nil ||
+			object.verifier != [sha256.Size]byte{} || !bytes.Equal(body, make([]byte, len(body))) {
+			t.Fatal("panic left deadlines, the writer or synthetic data behind")
+		}
+	})
 }
 
 func TestSyntheticLifetimeAndFailedFirstLeg(t *testing.T) {

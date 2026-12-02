@@ -75,12 +75,14 @@ func (s *Synthetic) Begin(ctx context.Context, deadline time.Time, req wire.Synt
 	return response
 }
 
-// release runs under mu. A writer retains its buffer until Write returns.
+// release runs under mu. A writer retains its buffer until the fetch exits.
 func (s *Synthetic) release(o *syntheticObject) {
 	o.cancel()
 	clear(o.verifier[:])
 	if o.writer != nil {
-		_ = o.writer.SetWriteDeadline(time.Now())
+		now := time.Now()
+		_ = o.writer.SetReadDeadline(now)
+		_ = o.writer.SetWriteDeadline(now)
 		return
 	}
 	clear(o.body)
@@ -98,18 +100,19 @@ func (s *Synthetic) clear(o *syntheticObject) {
 }
 
 func (s *Synthetic) serve(w http.ResponseWriter, r *http.Request, id string) {
+	if r.ProtoMajor == 1 && r.ContentLength != 0 {
+		w.Header().Set("Connection", "close")
+	}
 	raw, err := token(r)
 	query, queryErr := url.ParseQuery(r.URL.RawQuery)
-	// Read-only lookup does not reserve the writer slot.
-	var expected, presented, verifier [43]byte
+	var presented [43]byte
 	copy(presented[:], raw)
-	digest := sha256.Sum256(presented[:])
-	copy(verifier[:], digest[:])
+	expected, verifier := [sha256.Size]byte{}, sha256.Sum256(presented[:])
 	s.mu.RLock()
 	o := s.live
 	found := o != nil && o.id == id && o.ctx.Err() == nil
 	if found {
-		copy(expected[:], o.verifier[:])
+		expected = o.verifier
 	}
 	auth := subtle.ConstantTimeCompare(expected[:], verifier[:]) == 1 && found && len(raw) == len(presented) &&
 		err == nil && queryErr == nil && len(r.Header.Values("Authorization")) <= 1
@@ -133,17 +136,19 @@ func (s *Synthetic) fetch(w http.ResponseWriter, r *http.Request, o *syntheticOb
 		fail(w, 409, "synthetic_busy")
 		return
 	}
-	if (o.form == "query" || o.second) && !query || (o.form != "query" && !o.second) && r.Header.Get("Authorization") == "" {
-		s.mu.Unlock()
-		fail(w, 401, "synthetic_unauthorized")
-		return
-	}
 	size := int64(len(o.body))
 	ranges := r.Header.Values("Range")
 	start, end, partial, err := parseRange(r.Header.Get("Range"), size, true)
 	valid := o.form != "range" && len(ranges) == 0
 	if o.form == "range" && len(ranges) == 1 && partial && err == nil {
 		valid = end-start+1 == size/2 && (o.second && end == size-1 || !o.second && start == 0)
+	}
+	needsQuery := o.form == "query" || o.second
+	wrongTransport := needsQuery && !query || !needsQuery && r.Header.Get("Authorization") == ""
+	if wrongTransport && (!o.second || valid) {
+		s.mu.Unlock()
+		fail(w, 401, "synthetic_unauthorized")
+		return
 	}
 	if !valid {
 		s.release(o)
@@ -155,35 +160,32 @@ func (s *Synthetic) fetch(w http.ResponseWriter, r *http.Request, o *syntheticOb
 	ctrl := http.NewResponseController(w)
 	deadline, _ := o.ctx.Deadline()
 	_ = ctrl.SetWriteDeadline(deadline)
-	body := o.body
-	o.body = nil
 	o.writer = ctrl
 	s.mu.Unlock()
-
+	ok := false
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		o.writer = nil
+		_ = ctrl.SetWriteDeadline(time.Time{})
+		_ = ctrl.SetReadDeadline(time.Time{})
+		if ok && partial && !o.second && o.ctx.Err() == nil && r.Context().Err() == nil {
+			o.second = true
+			return
+		}
+		s.release(o)
+	}()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", `attachment; filename="aim-gateway-test.bin"`)
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
-	ok := false
 	if o.ctx.Err() == nil && r.Context().Err() == nil {
 		if partial {
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
 			w.WriteHeader(206)
 		}
-		leg := body[start : end+1]
+		leg := o.body[start : end+1]
 		n, err := w.Write(leg)
 		ok = err == nil && n == len(leg) && ctrl.Flush() == nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	o.writer = nil
-	if o.ctx.Err() == nil {
-		_ = ctrl.SetWriteDeadline(time.Time{})
-	}
-	if ok && partial && !o.second && o.ctx.Err() == nil && r.Context().Err() == nil {
-		o.body, o.second = body, true
-		return
-	}
-	clear(body)
-	s.release(o)
 }
