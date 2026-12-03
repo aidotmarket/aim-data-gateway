@@ -41,7 +41,7 @@ jobs:
       - name: Offline install kit contracts (including PowerShell fixtures)
         run: |
           command -v pwsh
-          python3 -m unittest discover -v -s scripts -p test_install_kit.py
+          python3 -m unittest discover -v -s scripts -p 'test_*kit*.py'
       - run: python3 scripts/check-vector-digest.py
       - run: python3 scripts/check-compose.py --self-check
       - run: python3 scripts/check-license.py --self-check

@@ -43,6 +43,7 @@
         },
         "door-ingress": {}
       },
+      "pull_policy": "never",
       "restart": "unless-stopped",
       "environment": {
         "HTTPS_PROXY": "http://172.30.197.3:3128",
@@ -82,6 +83,7 @@
         },
         "ca-outbound": {}
       },
+      "pull_policy": "never",
       "restart": "unless-stopped",
       "dns": [
         "1.1.1.1"

@@ -45,6 +45,7 @@
         },
         "door-ingress": {}
       },
+      "pull_policy": "never",
       "restart": "unless-stopped"
     }
   },

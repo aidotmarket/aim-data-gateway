@@ -60,99 +60,172 @@ Chunk 1 Gate 4 remains a separately authorized website/released-image journey: r
 
 Rollback stops new verification with the backend service flag and/or local `verification_enabled=false`, settles/voids accepted work, and retains the volume, admissions, outbox, keys, epochs and audit history. Downgrade only after work is terminal. Do not restore legacy live install-addressed verification or delete Stripe objects. Published findings remain historical.
 
-## C0 preparation status
+## S1964 signed installation kit
 
-### Technical details for your IT team
+### Stage and promote a release
 
-This section covers the S1964 C0 preparation scaffold, kit version `0.0.0-c0`.
-It is not a signed kit release or a platform/profile certification. Authority:
-[S1964 Gate 2](https://github.com/aidotmarket/runbooks/blob/main/specs/BQ-AIM-GATEWAY-ONBOARDING-S1964-GATE2.md)
-sections 1, 2, 3.2–3.3, 8–13 and its Gate 1. Source baseline is the G pin.
-The gateway image in the kit is exactly the released v0.2.4 pin in that authority.
-It has no `synthetic_download_v1` capability. Do not count reachability, local
-preparation or the negative probes as a synthetic download pass.
-The source baseline measures 12,052 gateway Go lines against the existing
-12,135 cap. C0 changes zero Go lines and neither cap constant.
+Read the hosting, provider and Windows notices before choosing a profile. The
+release procedure follows Gate 2 sections 8, 10 and 11. [Seller notices](../README.md#prepare-your-machine) · [Gate 2 specification](https://github.com/aidotmarket/runbooks/blob/main/specs/BQ-AIM-GATEWAY-ONBOARDING-S1964-GATE2.md)
 
-Before install or connection choice, show the hosting/copies/metadata,
-provider-traffic/plan and Windows availability/licence notices in the README.
-Own HTTPS is the default. The seller confirms traffic disclosure separately
-from any provider plan acknowledgement. A TLS-terminating provider in front of
-own HTTPS needs both acknowledgements and a manual/provider origin certificate.
-Do not infer legal entitlement from an installed program. Docker's published
-free commercial category requires fewer than 250 employees AND annual revenue
-below US $10 million. IT must verify the current terms, including boundaries.
+1. Confirm the C1-compatible hello reader is deployed on every socket owner and
+   the C2/C4/C5/C6/C7 rollout prerequisites hold. Run the normal release dry run.
+   Configure `S1964_KIT_CANDIDATE_TAG` for the intended tag and set
+   `S1964_KIT_SQUID_IMAGE`, `S1964_KIT_TLS_PROXY_IMAGE`,
+   `S1964_KIT_PROBE_IMAGE` and `S1964_KIT_CLOUDFLARED_IMAGE` to reviewed
+   immutable helper references in `registry/repository@sha256:<digest>` form.
+   Set `S1964_KIT_PROFILES` to a space-separated profile list containing
+   `own-https`. Add `own-https-acme` or `cloudflare-named` only for profiles
+   being qualified on this candidate. Set `S1964_KIT_COMPATIBILITY` to a JSON
+   object with `linux_server`, `linux_cloud` and `windows_wsl2` keys. Each
+   value gives the exact proposed OS, architecture, Docker Engine and Compose
+   minima, plus the WSL version on Windows. The proposed matrix is for
+   acceptance testing until each minimum passes.
+2. Push the release tag. The tag workflow verifies the signed image, its SPDX
+   SBOM and its build provenance. It produces the `s1964-kit-candidate` workflow
+   artifact with the archive, manifest and Sigstore bundle. Record the run ID,
+   exact manifest SHA-256 and image digest. Use these same bytes for acceptance.
+   The normal gateway image release assets remain available separately.
+3. Before promotion, verify the version/digest in each relevant worker's
+   allowlist and retain prior compatible registrations. Record checks 1–3, 7,
+   8 and 12 and the V1–V5 evidence required for the profiles and claims being
+   promoted. Confirm the report-retention dependency in V6 with its owner.
+   Keep the unaided seller journey, outside free verification and distinct real
+   buyer order/download receipts separate. The buyer receipt includes the normal
+   permission path, order ID, local expected/observed hash and delivery receipts.
+   Record the Windows power, sign-in/sign-out, reboot and Docker recovery
+   evidence and the exact supported minima. Run initial issuance, renewal,
+   the 14-day expiry warning and restricted egress checks before offering ACME.
+   For a named tunnel, record V2, V3 and V5 on the exact connector and seller
+   plan. If any signed profile or minimum fails, stage and qualify a new candidate.
+4. Set `S1964_KIT_APPROVED_MANIFEST_SHA256` to the accepted candidate's exact
+   manifest hash. Dispatch `Release` from the default branch with the
+   candidate's `tag` and `kit_run_id`. Promotion downloads the original
+   candidate, verifies its tag-bound signature, archive, file hashes and
+   released SBOM, and attaches the unchanged assets to the existing release.
+   Verify the public assets before setting the backend release pointer to that
+   kit's image/version, manifest and signature URLs, and installation guide.
+   A dry run uses an empty `kit_run_id`.
 
-The optional named Cloudflare profile is **UNADVERTISED / UNVERIFIED V2/V3**.
-The corporate Squid upstream profile is **UNSUPPORTED / UNADVERTISED V4** and is
-not shipped as an executable parent-proxy configuration. No tunnelling
-transport, upstream-proxy support, plan entitlement or maximum file size is
-claimed. Do not enable either path based on a source check.
+### Verify before executing the kit
 
-1. Run the local preparation check from the repository. Native PowerShell
-   checks Windows 11, virtualization, WSL2, Docker and Linux-container mode.
-   Then run the Linux check inside the distribution that will serve files.
-   Python 3.9+ is required there. No host settings or services are changed.
-2. Review unknown results locally. Source read/traverse and state write have
-   separate explicit diagnostic actions below. Default preparation leaves them,
-   live hardening, verifier registration, public DNS,
-   ingress, sleep/lid/startup and actual control-channel operation unverified.
-   Inspect these separately in V1. Static checks do not turn them green.
-3. Before running any container, obtain the signed release manifest and bundle.
-   There are no approved C0 helper pins or kit signatures in this PR. Missing
-   pins or signatures stop execution. Do not invent pins or bypass verification.
-4. Check source read/traverse as UID 65532 and state write separately on the
-   clean target. Grant narrowly scoped access only. Do not use world-writable
-   permissions, root fallback or mount the whole company share. Preserve the
-   existing named state volume and identity. C0 does not supply new pairing.
-5. Compare all Docker networks and host routes against the kit subnet. The
-   preflight checks host routes/listeners where tools are present and leaves
-   subnet readiness unknown until Docker networks are inspected too. An
-   existing kit also overlaps its own routes, so investigate a reported conflict
-   rather than changing its persistent address automatically.
+Use an approved Cosign installation (the workflow checksum-pins v3.1.3). Fetch
+the three kit assets from the exact tag selected by the release configuration.
+Check the signature and archive before extracting any scripts. The following
+commands run in the Linux serving environment, including WSL2 for Windows.
 
-The Compose templates use JSON syntax, a valid subset of YAML, for an
-offline standard-library contract checker. Their `x-kit-services` extension
-contains no executable Compose services. Direct `docker compose up` on a raw
-template cannot start a service. Only the verified entry point below constructs
-`services`, with literal image references returned by signature verification.
-Helper image environment overrides must match the signed references exactly;
-tags and different digests fail before any Compose invocation. The optional
-named tunnel has no executable entry point and remains unavailable.
+```sh
+set -eu
+TAG='<exact released tag, including v>'
+gh release download "$TAG" -R aidotmarket/aim-data-gateway \
+  --pattern aim-gateway-kit.tar.gz --pattern kit-manifest.json --pattern kit-manifest.sigstore.json
+cosign verify-blob --offline --bundle kit-manifest.sigstore.json \
+  --certificate-identity "https://github.com/aidotmarket/aim-data-gateway/.github/workflows/release.yml@refs/tags/$TAG" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com kit-manifest.json
+python3 - <<'CHECK_ARCHIVE'
+import hashlib, json
+from pathlib import Path
+manifest = json.loads(Path("kit-manifest.json").read_text())
+actual = hashlib.sha256(Path("aim-gateway-kit.tar.gz").read_bytes()).hexdigest()
+if actual != manifest["archive_sha256"]:
+    raise SystemExit("Signed archive checksum mismatch")
+CHECK_ARCHIVE
+mkdir kit
+tar -xzf aim-gateway-kit.tar.gz -C kit
+python3 kit/scripts/verify-kit-manifest.py --release-tag "$TAG" \
+  --manifest kit-manifest.json --bundle kit-manifest.sigstore.json --archive aim-gateway-kit.tar.gz
+```
 
-Select `--state-volume` using the exact existing Docker volume name from the
-old installation (for example its legacy project's prefixed name). The entry
-point inspects that name before invoking Compose, and supplies `external:true`
-with the same exact name. The new project name does not change its selection.
-An absent name fails without creating storage. Never use an empty replacement.
-Inspect the original gateway's volume mount and identity before switching, then
-stop the old gateway and disable its automatic restart before cutover. Keep it
-stopped throughout migration and subsequent kit operation: recovery must never
-open a ledger still served by the old process. Before `up`, the entry point
-inspects containers mounting the selected volume and refuses any other running
-writer. A stopped legacy container is permitted; repeating `up` permits the
-kit's own single gateway. Inspection failure stops startup. This is a snapshot,
-not a cross-project lock: IT must prevent concurrent starts of the old gateway
-or other writers during and after cutover. Compose cannot attest which existing
-volume contains the intended identity. The base creates an internal gateway
-network and a separate outbound network for the allow-only Squid proxy. The
-gateway has no host port, external network or recursive DNS. Set the local
-gateway configuration's `egress.connect_proxy` to `172.30.196.3:3128` before use.
-The source/config mounts stay read-only. No pairing variable is in these files.
-Compose variable inputs are local paths, never secret values or credentials.
-Use protected local configuration and no shell tracing or terminal recording.
+The manifest binds every delivered file, the SBOM, gateway and helper image
+digests, the compatibility matrix, and the available door profiles. Verify
+the image and its two attestation predicates as described in the security
+policy. Pull only the signed manifest's image references. For example, from
+the same directory, pull all five pins for an isolated acceptance host.
 
-The default own-HTTPS overlay uses manual certificates, only host TCP 443 and
-an ingress bridge with IP masquerading disabled. The TLS private key is a separate protected read-only
-mount used only by the reverse proxy. It never enters the gateway, reports or
-source/state mounts. IT must prepare the directory with narrow UID 65532
-read/traverse access. The proxy forwards the signed reachability route,
-`/v1/files/` and the future `/v1/synthetic/` over the same route, preserving
-Authorization, query and Range. No cache, encoding, access log, login, redirects
-or challenge pages are configured. This routing does not create a synthetic
-handler in v0.2.4. Public DNS must be DNS-only and stable. Do not expose 8080.
+```sh
+python3 -c 'import json; print(*json.load(open("kit-manifest.json"))["images"].values(), sep=chr(10))' > image-pins.txt
+while IFS= read -r image; do docker pull "$image"; done < image-pins.txt
+```
 
-Before starting either door profile, IT must deny new outbound flows from its
+The signed kit is selected by the release pointer. Compare its
+`images.gateway` and `gateway_version` to that pointer before pairing.
+The launcher re-verifies the kit and gives the gateway the digest of that
+same image as `AIM_GATEWAY_IMAGE_DIGEST`. A missing signature, file, pin or
+different image override stops the action before Compose. Keep settings and
+credentials outside the kit folder. [Image and attestation verification](../SECURITY.md)
+
+### Prepare, pair, and serve
+
+Use the signed compatibility matrix on the serving host. For Windows, confirm
+virtualization in firmware, WSL2, Linux containers in Docker, the Docker Desktop
+licence and a power policy that keeps the system awake. Ask IT to enable Docker
+at sign-in if appropriate. After reboot, sign in and start Docker before
+checking the door. Run the read-only native preflight, then run Linux preflight
+inside the same serving WSL2 distribution. The PowerShell installer invokes the
+same verified launcher there. Pass absolute WSL paths and keep protected
+configuration and credentials on the serving distribution's Linux filesystem.
+Keep `kit-manifest.json` and `kit-manifest.sigstore.json` alongside the extracted
+`kit/` directory and make Cosign available on each host running preflight.
+Packaged preflight uses the signed manifest to report the kit version.
+
+Create a new named local Docker volume explicitly for a first pairing. Docker
+initializes its empty `/state` directory from the pinned image with UID 65532.
+For an existing gateway, inspect its current state mount and select that exact
+volume. Stop the old gateway and disable its automatic restart before switching.
+Use one operator at a time for pairing, serving and migration. Keep the existing
+settings, hostname and backend identity. Use the signed example settings as a
+starting point for a new gateway. It routes control through
+`172.30.196.3:3128`. Review the host routes, Docker subnets and port conflicts
+before proceeding. Ensure UID 65532 can traverse/read the dedicated export and
+read the gateway config, and grant the same narrow recovery access to state.
+
+Default own HTTPS uses a stable seller-owned DNS-only hostname, inbound TCP 443
+and a valid certificate. Keep the manually supplied key in protected local
+storage only the reverse proxy can read. Apply the ingress controls below
+before starting services. From the directory holding the verified archive and
+extracted kit, set the following options with your local paths.
+
+```sh
+# First pairing only. For recovery set STATE_VOLUME to the existing name instead.
+STATE_VOLUME=aim-gateway-state
+docker volume create "$STATE_VOLUME"
+
+set -- --release-tag "$TAG" --manifest "$PWD/kit-manifest.json" \
+  --bundle "$PWD/kit-manifest.sigstore.json" --state-volume "$STATE_VOLUME" \
+  --source-folder /local/export --gateway-config /local/gateway.toml \
+  --door-hostname data.example.org --certificate /local/server.pem \
+  --private-key /local/server.key
+sh kit/install-kit/install.sh config "$@"
+sh kit/install-kit/install.sh pair "$@"
+sh kit/install-kit/install.sh up "$@"
+sh kit/install-kit/install.sh restart "$@"
+```
+
+For example, from PowerShell in the same directory,
+`pwsh -File kit/install-kit/install.ps1 -ServingDistro Ubuntu -Action pair`
+takes the same `--release-tag`, manifest and local kit options after the
+action. Open a terminal for pairing. The launcher stops the serving gateway,
+checks for another volume writer, and invokes
+`docker compose run --rm -it aim-gateway pair` with the signed configuration.
+Request a code on ai.market only when ready to enter it in the masked prompt.
+Keep the code out of shell arguments, environment variables, files, transcripts
+and reports. If a pair attempt is interrupted, retry with the same volume so it
+can recover the saved identity. For an already paired volume, proceed directly
+to `up`. Check the outside door, control connection and verifier registration
+after start, restart or repair.
+
+### Ingress and recovery diagnostics
+
+Both door profiles forward `/.well-known/aim-gateway`, `/v1/files/` and
+`/v1/synthetic/` over the same route. Preserve the signed headers, the whole
+query string, and Range/Content-Range. Disable cache, redirects, transforms
+(including compression or content rewriting), access logs that record signed
+queries, and login or challenge pages on all three paths at the edge and origin.
+For a provider terminating TLS in front of own HTTPS, configure these bypasses,
+use a valid manual/provider origin certificate, and add `--provider-in-front`
+with both `--acknowledge-provider-traffic` and `--acknowledge-provider-plan`.
+Keep gateway port 8080 private.
+
+Before starting the manual or ACME reverse proxy, IT must deny new outbound flows from its
 ingress bridge while allowing established replies to inbound 443. On a Linux
 Docker host using the iptables backend, identify the actual ingress bridge and
 install persistent REJECT rules equivalent to the following. Insert the general
@@ -237,14 +310,13 @@ these cases. Those full-kit/restart and host-resolver receipts remain
 **UNVERIFIED**; offline fixtures do not certify them. Keep helpers at UID 65532
 with zero capabilities and no host sockets.
 
-Both profiles need external `curl` reachability on host 443 and negative direct
+Both reverse proxy modes need external `curl` reachability on host 443 and negative direct
 TCP/DNS tests from the actual door namespace. `--start-probes` requires
 `--gateway-container`, `--door-container` and `--door-hostname <stable-hostname>`
 in both manual and ACME modes. For the manual profile, use a hostname present
 in the certificate's names for `--door-hostname` and `DOOR_HOSTNAME`.
 The launcher checks that the signed door is
-running on the gateway network, then joins each namespace separately. Reports
-record the door as running and the unavailable tunnel as unselected. An absent
+running on the gateway network, then joins each namespace separately. The bundled probes cover the own-HTTPS namespace checks. An absent
 helper is never a denial receipt. On the already-inspected door, refusal of a
 closed listener on 3128/8080 proves that listener unavailable. Port 8443 must
 complete a TLS handshake and present a server certificate (certificate trust is not required
@@ -312,98 +384,60 @@ destination through DOCKER-USER, while inbound 443 replies still work. The ingre
 subnet `172.30.198.0/29` and ACME subnet `172.30.197.0/29` need the same separate
 Docker-network/host-route conflict review as the gateway subnet.
 
-`compose.acme.yaml` and `Caddyfile.acme` are **UNADVERTISED / UNVERIFIED**
-acceptance configurations. The explicit verified entry point can select this
-configuration with `--certificate-mode acme --door-hostname <stable-hostname>
---acme-state-volume <existing-certificate-volume>` instead of manual certificate
-and key options. IT must prepare that separate persistent volume with UID 65532
-write access; it is external and must already exist. `/data` survives recreation.
-The proxy listens only on host 443, disables HTTP-01 and uses TLS-ALPN-01 with
-the fixed Let's Encrypt production directory. Do not attempt issuance through
-a TLS-terminating provider; use the manual/provider certificate there.
+### Optional TLS-ALPN-01 and named tunnel profiles
 
-The door has restricted DNS, internal gateway and ACME networks, and the separate ingress bridge. It
-uses a dedicated CONNECT proxy for ACME HTTPS, allowing only
-`acme-v02.api.letsencrypt.org:443`; that proxy alone resolves through 1.1.1.1. The control proxy accepts only the
-gateway source IP, so the door cannot use it to bypass the CA-only proxy.
-The gateway never joins the ACME network. The separate proxy consumes the same
-verified Squid pin and has no source, gateway-state or private-key mount.
-The ingress bridge supplies inbound port publishing. Disabling masquerade is not a complete outbound firewall: routed LANs and Docker Desktop behavior need explicit host enforcement as described above. These settings have
-only offline validation here; live Caddy proxy use and actual denial remain
-unverified. Stop if the CA requires another endpoint; do not widen the rule.
+If the manifest lists `own-https-acme`, use
+`--certificate-mode acme --acme-state-volume <existing-certificate-volume>`
+in place of `--certificate` and `--private-key`. IT must prepare the separate
+persistent certificate volume with UID 65532 write access. The proxy uses
+TLS-ALPN-01 on TCP 443, with a separate CONNECT proxy that only allows
+`acme-v02.api.letsencrypt.org:443` and resolves through 1.1.1.1. Keep the
+certificate volume across restarts. Stop if the CA needs another endpoint.
+For the manual certificate, `preflight.sh --report --certificate /local/server.pem`
+uses OpenSSL to flag expiry within 14 days.
 
-**C0 is incomplete and must not be accepted:** Gate 2 §8 requires initial
-issuance, renewal, expiry-warning and denied-egress receipts. No live issuance
-or renewal was performed, no amendment was obtained, and source tests do not
-satisfy that requirement. On the isolated acceptance host record the verified
-kit/helper versions, initial public chain and expiry, renewal using the same
-persistent state and public hostname, the 14-day warning, and forbidden direct
-TCP, DNS and non-CA CONNECT attempts from the actual door namespace. Capture
-sanitized results outside the repository. Keep the profile unadvertised until
-these receipts exist; a self-signed certificate is not a substitute.
-
-The read-only certificate option uses OpenSSL to flag expiry within 14 days.
-It does not prove the public hostname, chain or routing. A public certificate
-failure requires renewal/correction and the separate outside check. No private
-key is read by this check.
-
-The named tunnel template mounts only its non-secret route configuration and
-protected credential file. The seller owns the tunnel and DNS zone in the same
-account. Keep its named hostname across restarts, disable auto-update and never
-use a `trycloudflare.com` address. Credentials never pass through ai.market,
-argv or a report. Before V2/V3 acceptance, replace no example with a real
-credential in this repository and do not advertise the profile. V2 must test
-each candidate transport and a mandatory HTTP upstream from the actual
-connector namespace. V3 must re-read current official terms and record dated
-content hashes, plan scope and seller acknowledgements. Historical quotations
-are insufficient. V5 separately proves large-file behavior.
-
-### Verification inputs and explicit diagnostic action
-
-Release preparation verifies a Cosign Sigstore bundle offline, with exact
-GitHub release-workflow identity and OIDC issuer. No new signer type or signing
-key is introduced. C8 owns manifest generation/signing/publication. For the
-C0 verifier, the signed JSON object is closed: `schema_version:1`,
-`kit_version:"0.0.0-c0"`, `gateway_version:"0.2.4"`, `images` and `files`.
-`images` has exactly `gateway`, `squid`, `tls_proxy`, `probe`, `cloudflared`,
-each an immutable image reference. `gateway` must equal the authority pin.
-`files` contains SHA-256 for exactly `FILES` in `scripts/check-install-kit.py`,
-binding all scripts, profiles and guidance. Duplicate fields, missing entries,
-bad checksums, symlinks and unpinned helpers fail. Fake signatures and example
-helper pins are never accepted as release inputs. Verify gateway image
-signature, SBOM/provenance and the version/digest allowlist on each relevant
-worker separately before promotion, preserving previous registrations.
-
-The following commands are local and explicit. The diagnostic action starts
-one temporary helper only after release verification and container inspection.
-It never pulls an image, pairs a gateway or starts the gateway service. Run it
-only on a separately authorized isolated acceptance host, never production.
+If the manifest lists `cloudflare-named`, the seller confirms separately that
+the provider can see the file bytes and that the intended plan permits delivery.
+Use a named tunnel and stable DNS hostname in the same seller-owned account.
+Copy `kit/install-kit/cloudflare-named/config.yaml` outside the kit. Replace
+the all-zero tunnel UUID and `downloads.example.invalid` with the seller's UUID
+and hostname. Retain the remaining route and credential mount settings exactly.
+Use a protected credential file that UID 65532 can read. Pass its local path
+only. Replace the manual certificate arguments with the following options.
 
 ```sh
-python3 scripts/check-install-kit.py
-# Inspect or start the exact same verified configuration. Local paths stay local.
-python3 scripts/check-install-kit.py --compose-action config \
-  --manifest /local/manifest.json --bundle /local/manifest.sigstore.json \
-  --release-tag v0.0.0-c0 --state-volume legacy_aim-gateway-state \
-  --source-folder /local/export --gateway-config /local/gateway.toml \
-  --certificate /local/public-certificate.pem --private-key /local/server.key \
+--door-profile cloudflare-named --tunnel-id <named-tunnel-uuid> \
+--tunnel-config /local/cloudflared.yaml --tunnel-credential-file /local/tunnel.json \
+--acknowledge-provider-traffic --acknowledge-provider-plan
+```
+
+Use the reviewed account and zone rules from V2/V3/V5. Bypass caching, login,
+challenges and transforms on the whole door hostname. Preserve signed headers,
+query and Range, and retain the same hostname and tunnel credentials when
+restarting. Keep quick tunnels out of the installation. Apply the tested minimal
+connector egress policy before activating this profile. If corporate policy
+prevents the connector from operating, switch to approved own HTTPS and rerun
+the full outside checks. If TLS inspection breaks AIM control, request an
+inspection exemption for ai.market. Keep TLS verification and pins in force.
+The conditional Squid upstream profile remains unsupported pending V4.
+
+### Local diagnostics and acceptance receipts
+
+Use the verified per-release files and `$TAG` from the verification procedure.
+These explicitly requested diagnostics start only the selected helper. Use
+an isolated acceptance host and sanitized private evidence. The filesystem
+probes cover source access and state writes separately. For a fresh state
+volume, run the write check after the pinned gateway has initialized the volume.
+
+```sh
+sh kit/install-kit/preflight.sh --report --check-source --source-folder /local/export \
+  --manifest kit-manifest.json --bundle kit-manifest.sigstore.json --release-tag "$TAG"
+sh kit/install-kit/preflight.sh --report --check-state-write --state-volume "$STATE_VOLUME" \
+  --manifest kit-manifest.json --bundle kit-manifest.sigstore.json --release-tag "$TAG"
+sh kit/install-kit/preflight.sh --report --start-probes \
+  --manifest kit-manifest.json --bundle kit-manifest.sigstore.json --release-tag "$TAG" \
+  --gateway-container isolated-test-gateway --door-container isolated-test-door \
   --door-hostname data.example.org
-# Use the identical arguments with --compose-action up for explicit startup.
-# No pull is performed. Inspect config output locally; do not share private paths.
-python3 -m unittest discover -s scripts -p test_install_kit.py
-sh install-kit/preflight.sh --report --certificate /local/public-certificate.pem
-# Explicit read check: mounts only the export read-only, no networking.
-sh install-kit/preflight.sh --report --check-source --source-folder /local/export \
-  --manifest /local/manifest.json --bundle /local/manifest.sigstore.json \
-  --release-tag v0.0.0-c0
-# Explicit write check: creates/fsyncs/removes an exclusive random sentinel only.
-sh install-kit/preflight.sh --report --check-state-write --state-volume legacy_aim-gateway-state \
-  --manifest /local/manifest.json --bundle /local/manifest.sigstore.json \
-  --release-tag v0.0.0-c0
-sh install-kit/preflight.sh --report --start-probes \
-  --manifest /local/manifest.json --bundle /local/manifest.sigstore.json \
-  --release-tag v0.0.0-c0 --gateway-container isolated-test-gateway \
-  --door-container isolated-test-door --door-hostname data.example.org
 ```
 
 The probe shares `--network container:<actual-gateway>` and keeps UID 65532,
@@ -422,46 +456,30 @@ finite negative coverage, not proof of all routing, live pinned control,
 server canary correlation or helper-namespace isolation. Capture those separate
 receipts, including proxy ACME/DNS-only outbound, in check 8.
 
-No diagnostic was run against a real host, Cloudflare or production in this
-source change. V1–V4 and Gate 1 checks 2, 3 and 8 remain pending external
-acceptance. V1 must record exact Linux server, Linux cloud VM and Windows 11
-Home x64 versions, Docker/Compose/WSL versions, virtualization initially off,
-UID access, digest/verifier registration and restart/sign-in/sign-out/sleep/
-power-loss retention. Do not freeze minima or claim ARM64 without full runs.
-Inspect Windows mains/battery/lid policy locally, enable Docker start at sign-in
-only by explicit IT action, and demonstrate recovery. Never enable automatic
-Windows login. Remote silence cannot distinguish sleep, power or Docker loss.
+### Restart, rollback and uninstall
 
-For corporate inspection, obtain an AIM TLS-inspection exemption. Never disable
-TLS verification, widen the exact AIM allow rule or install a corporate root as
-a workaround for gateway pins. V4 must require a corporate upstream, deny
-direct Squid outbound and test its loss without fallback before that profile
-can be supported. If a provider connection is refused, use own HTTPS under IT
-policy. Save only sanitized receipts outside the repository. Reports are
-seller-supplied acknowledgement, not host attestation or a publication gate.
+After a host reboot, sign in and start Docker where required. The serving
+containers use `restart: unless-stopped`. For a deliberate stop or Docker
+recovery, use the same verified release and options with `up`, then confirm
+the original identity, hostname and published door. Use `restart` to restart
+the gateway service on the current release. If a door profile changes, stop
+the previous profile before starting the new one and run outside verification.
 
-Upgrade is an explicit seller action using verified release artifacts. Rerun
-the tests, preserve state/identity/settings/hostname and verify worker allowlists
-before selecting a new image. Rollback changes only the kit release pointer
-to a compatible signed release. Stop containers for uninstall, retain volumes
-unless the seller deliberately deletes their identity after understanding the
-consequence. Never use `down -v` as a repair. There is no agent, remote shell,
-background updater, desktop app, per-seller secret artifact or signer chunk.
+To roll back, first verify that the previous signed kit reads the retained
+state format, uses a compatible backend, and retains the required worker
+registration. Stop the current kit with `sh kit/install-kit/install.sh stop "$@"`
+using its original options. Restore the release pointer to the previous
+compatible signed kit, including its original image digest, manifest,
+signature and guide URLs. Verify and extract that kit in a fresh directory.
+Use the same gateway volume, hostname, saved pins, identity, local config and
+door certificate or named tunnel. Start it with the previous kit's `up` and
+verify the outside routes and verifier registration. Pairing is unnecessary
+for a completed volume. For uninstall, stop the kit and retain the volume
+and local settings for recovery. Never run `docker compose down -v`.
 
-All selected serving helpers use `restart: unless-stopped`, matching the gateway.
-Offline checks enforce that policy; daemon restart and deliberate-stop retention
-still need live V1 receipts for both the control connection and same public door.
-Native Windows WSL selection requires `-ServingDistro <exact-name>`; the Linux
-check requires `--platform windows_wsl2 --serving-distro <same-name>`. It matches
-`WSL_DISTRO_NAME` and the actual WSL2 kernel, never the caller's platform label
-alone. An unrelated WSL2 utility distribution cannot establish serving readiness.
-Native PowerShell execution remains unverified on this host.
-
-The UID-source read/traverse and state-write diagnostics now exist as separate
-explicit actions; they remain unknown in default read-only preparation. Live
-UID permissions and sentinel cleanup on each supported host remain open C0/C8
-acceptance work under §8. Signature/file verification sets `integrity`; inspection of the selected running gateway image and its local RepoDigests sets `image_digest`.
-Unknown checks have null timestamps;
-`generated_at` records report creation, not evidence of those checks running.
-Caddy adaptation with the future signed TLS helper, initial issuance/renewal,
-and Windows PowerShell 5.1 plus current PowerShell execution remain open receipts.
+Static tests and a candidate signature do not establish platform or download
+acceptance. Keep the clean-host checks, unaided seller journey, full outside
+fault tests and distinct buyer download pending until their exact candidate
+receipts exist. Reports record the selected checks with UTC times. Treat
+unknown results as unresolved and keep host paths, state and credentials out
+of shared evidence.

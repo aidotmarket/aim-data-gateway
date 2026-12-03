@@ -15,9 +15,15 @@
             disable_http_challenge
         }
     }
-    header Cache-Control "no-store"
-    header Referrer-Policy "no-referrer"
-    reverse_proxy 172.30.196.2:8080
+    header {
+        >Cache-Control "no-store, no-transform"
+        >Referrer-Policy "no-referrer"
+    }
+    reverse_proxy 172.30.196.2:8080 {
+        transport http {
+            compression off
+        }
+    }
 }
 # Refuse unmatched authorities, including CONNECT to a forbidden host. Without
 # this fallback Caddy's empty route can return 200 despite opening no tunnel.
