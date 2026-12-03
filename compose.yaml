@@ -1,6 +1,7 @@
 services:
   aim-gateway:
-    # Release compose files replace build with an image pinned by digest.
+    # Development and legacy serving layout. For the verified kit and HTTPS
+    # profiles, use install-kit/install.sh. Release rendering pins the image.
     build: .
     user: "65532:65532"
     read_only: true
@@ -12,9 +13,7 @@ services:
       - aim-gateway-state:/state
     ports:
       - "8080:8080"
-    # First run only: set AIM_PAIRING_CODE to the code shown by ai.market.
-    # environment:
-    #   AIM_PAIRING_CODE: "XXXX-XXXX-XXXX"
+    # The image entrypoint accepts `docker compose run --rm -it aim-gateway pair`.
     healthcheck:
       test: ["CMD", "/aim-gateway", "healthcheck"]
       interval: 30s

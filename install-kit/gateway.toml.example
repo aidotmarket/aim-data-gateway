@@ -1,0 +1,7 @@
+sources = [{name = "data", path = "/sources/data"}]
+
+[door]
+listen = ":8080"
+
+[egress]
+connect_proxy = "172.30.196.3:3128"

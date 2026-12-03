@@ -1,4 +1,4 @@
-"""Offline C0 regression tests. Never contact Docker, AIM or a provider."""
+"""Offline kit regression tests. Never contact Docker, AIM or a provider."""
 import contextlib
 import copy
 import hashlib
@@ -25,6 +25,10 @@ probe = types.ModuleType("network_probe")
 exec(compile(PROBE_PATH.read_text(), str(PROBE_PATH), "exec"), probe.__dict__)
 
 
+GATEWAY_DIGEST = "sha256:" + "b" * 64
+GATEWAY_IMAGE = kit.GATEWAY_REPO + "@" + GATEWAY_DIGEST
+
+
 class KitContracts(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(dir=os.environ.get("KD_BRIDGE_JOB_SCRATCH"))
@@ -34,6 +38,7 @@ class KitContracts(unittest.TestCase):
             path = self.root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(kit.ROOT / relative, path)
+        (self.root / kit.SBOM).write_text("{}")
 
     def mutate(self, relative, change):
         path = self.root / relative
@@ -108,9 +113,11 @@ class KitContracts(unittest.TestCase):
             kit.check(self.root)
 
     def manifest(self):
-        return {"schema_version": 1, "kit_version": kit.KIT_VERSION, "gateway_version": "0.2.4",
-                "images": {"gateway": kit.GATEWAY_IMAGE, **{name: "example.invalid/helper@sha256:" + "a" * 64 for name in ("squid", "tls_proxy", "probe", "cloudflared")}},
-                "files": {name: hashlib.sha256((self.root / name).read_bytes()).hexdigest() for name in kit.FILES}}
+        return {"schema_version": 2, "kit_version": "1.2.3", "gateway_version": "1.2.3",
+                "images": {"gateway": GATEWAY_IMAGE, **{name: "example.invalid/helper@sha256:" + "a" * 64 for name in kit.IMAGE_KEYS - {"gateway"}}},
+                "profiles": sorted(kit.PROFILES), "compatibility": dict.fromkeys(kit.PLATFORMS, "fixture only"),
+                "links": kit.release_links("v1.2.3", GATEWAY_IMAGE), "archive_sha256": "a" * 64,
+                "files": {name: hashlib.sha256((self.root / name).read_bytes()).hexdigest() for name in (*kit.FILES, kit.SBOM)}}
 
     def verify(self, manifest, signature_ok=True):
         path = self.root / "manifest.json"
@@ -123,7 +130,7 @@ class KitContracts(unittest.TestCase):
             return result
 
     def test_signed_release_binds_every_file_and_image(self):
-        self.assertEqual(self.verify(self.manifest())["gateway"], kit.GATEWAY_IMAGE)
+        self.assertEqual(self.verify(self.manifest())["images"]["gateway"], GATEWAY_IMAGE)
         manifest = self.manifest()
         for mutation in (lambda d: d["files"].pop("install-kit/preflight.sh"),
                          lambda d: d["files"].__setitem__("../private", "a" * 64),
@@ -243,7 +250,7 @@ class PreflightContracts(unittest.TestCase):
         args.gateway_container = "test-gateway"
         args.door_container = "test-door"
         args.door_hostname = "data.example.org"
-        container = {"Id": "abcdef", "Image": "sha256:local-id", "Config": {"Image": kit.GATEWAY_IMAGE, "User": "65532:65532", "Env": ["AIM_GATEWAY_IMAGE_DIGEST=" + kit.GATEWAY_DIGEST]},
+        container = {"Id": "abcdef", "Image": "sha256:local-id", "Config": {"Image": GATEWAY_IMAGE, "User": "65532:65532", "Env": ["AIM_GATEWAY_IMAGE_DIGEST=" + GATEWAY_DIGEST]},
                      "State": {"Running": True}, "HostConfig": {"ReadonlyRootfs": True, "CapDrop": ["ALL"], "Privileged": False, "SecurityOpt": ["no-new-privileges:true"], "NetworkMode": "kit", "Dns": ["127.0.0.1"]},
                      "NetworkSettings": {"Networks": {"kit": {"NetworkID": "network-1", "IPAddress": "172.30.196.2"}}},
                      "Mounts": [{"Destination": name, "RW": name == "/state", "Type": "volume" if name == "/state" else "bind"} for name in ("/config/gateway.toml", "/sources/data", "/state")]}
@@ -264,7 +271,7 @@ class PreflightContracts(unittest.TestCase):
                             "NetworkSettings": {"Networks": {"kit": {"NetworkID": "network-1", "IPAddress": "172.30.196.4"}}}}), "")
                     return subprocess.CompletedProcess(argv, 0, json.dumps(container), "")
                 if argv[1] == "image":
-                    return subprocess.CompletedProcess(argv, 0, json.dumps([kit.GATEWAY_IMAGE] if image_matches else []), "")
+                    return subprocess.CompletedProcess(argv, 0, json.dumps([GATEWAY_IMAGE] if image_matches else []), "")
                 if argv[1] == "network":
                     return subprocess.CompletedProcess(argv, 0, '[{"Internal":true}]', "")
                 if argv[1] == "run":
@@ -273,7 +280,7 @@ class PreflightContracts(unittest.TestCase):
                     return subprocess.CompletedProcess(argv, 0 if cleanup_ok else 1, "", "")
                 raise AssertionError("unexpected external action")
             output = io.StringIO()
-            with self.subTest(cleanup_ok=cleanup_ok), patch.object(kit, "check"), patch.object(kit.sys, "platform", "linux"), patch.object(kit.os, "uname", return_value=types.SimpleNamespace(machine="x86_64")), patch.object(kit.shutil, "which", return_value=None), patch.object(kit, "verified_release", return_value={"probe": "example.invalid/probe@sha256:" + "0" * 64, "tls_proxy": "example.invalid/tls@sha256:" + "1" * 64}), patch.object(kit, "run", side_effect=fake_run), contextlib.redirect_stdout(output):
+            with self.subTest(cleanup_ok=cleanup_ok), patch.object(kit, "check"), patch.object(kit.sys, "platform", "linux"), patch.object(kit.os, "uname", return_value=types.SimpleNamespace(machine="x86_64")), patch.object(kit.shutil, "which", return_value=None), patch.object(kit, "verified_release", return_value={"kit_version": "1.2.3", "images": {"gateway": GATEWAY_IMAGE, "probe": "example.invalid/probe@sha256:" + "0" * 64, "tls_proxy": "example.invalid/tls@sha256:" + "1" * 64}}), patch.object(kit, "run", side_effect=fake_run), contextlib.redirect_stdout(output):
                 if cleanup_ok and door_present and image_matches and dns_matches and hostname_matches:
                     self.assertEqual(kit.preflight(args), 1)  # Docker CLI is deliberately absent in this fixture.
                     report = json.loads(output.getvalue())
@@ -309,7 +316,8 @@ class RevisionContracts(unittest.TestCase):
         return types.SimpleNamespace(manifest="manifest.json", bundle="bundle.json", release_tag="v1.2.3",
             state_volume="legacy-company_aim-gateway-state", source_folder=str(self.root),
             gateway_config=str(self.root / "README.md"), certificate=str(self.root / "README.md"),
-            private_key=str(self.root / "README.md"), certificate_mode="manual", door_hostname="data.example.org", compose_action="up")
+            private_key=str(self.root / "README.md"), certificate_mode="manual", door_hostname="data.example.org", compose_action="up",
+            door_profile="own-https", provider_in_front=False, acknowledge_provider_traffic=False, acknowledge_provider_plan=False)
 
     def test_raw_templates_have_no_executable_services(self):
         for relative in ("compose.yaml", "own-https/compose.yaml", "own-https/compose.acme.yaml", "cloudflare-named/compose.yaml"):
@@ -320,9 +328,10 @@ class RevisionContracts(unittest.TestCase):
             args = self.compose_args()
             args.certificate_mode = mode
             args.acme_state_volume = "certificates"
-            for hostname in (None, "", "172.30.196.4", "bad-.example.org", "a..org", "a" * 64 + ".org", "data.example.org"):
+            for hostname in (None, "", "172.30.196.4", "bad-.example.org", "a..org", "a" * 64 + ".org",
+                             "some.trycloudflare.com", "data.example.org"):
                 args.door_hostname = hostname
-                with self.subTest(mode=mode, hostname=hostname), patch.object(kit, "verified_release", return_value=self.manifest()["images"]), patch.object(kit, "existing_volume", side_effect=lambda name: name):
+                with self.subTest(mode=mode, hostname=hostname), patch.object(kit, "verified_release", return_value=self.manifest()), patch.object(kit, "existing_volume", side_effect=lambda name: name):
                     if hostname == "data.example.org":
                         document = kit.pinned_compose(args, self.root)
                         self.assertEqual(document["services"]["https-door"]["environment"]["DOOR_HOSTNAME"], hostname)
@@ -331,18 +340,17 @@ class RevisionContracts(unittest.TestCase):
                             kit.pinned_compose(args, self.root)
 
     def test_startup_rejects_missing_manifest_tag_and_other_digest_before_compose(self):
-        for variable in ("SQUID_IMAGE", "TLS_PROXY_IMAGE", "CLOUDFLARED_IMAGE"):
+        for variable in ("GATEWAY_IMAGE", "AIM_GATEWAY_IMAGE_DIGEST", "SQUID_IMAGE", "TLS_PROXY_IMAGE", "CLOUDFLARED_IMAGE"):
             for override in (None, "helper:latest", "example.invalid/helper@sha256:" + "b" * 64):
                 args = self.compose_args()
                 if override is None:
                     args.manifest = None
-                images = self.manifest()["images"]
                 # Use the real missing-input check, with all Docker/Cosign calls recorded.
                 original_verify = kit.verified_release
                 def verify(*arguments):
                     if arguments[0] is None:
                         return original_verify(None, None, None, self.root)
-                    return images
+                    return self.manifest()
                 with self.subTest(variable=variable, override=override), patch.object(kit, "verified_release", side_effect=verify), patch.dict(os.environ, {} if override is None else {variable: override}), patch.object(kit, "run") as run:
                     with patch.object(kit, "ROOT", self.root), self.assertRaises(kit.ContractError):
                         kit.compose_action(args)
@@ -354,7 +362,7 @@ class RevisionContracts(unittest.TestCase):
         def inspect(argv):
             self.assertEqual(argv[:3], ["docker", "volume", "inspect"])
             return subprocess.CompletedProcess(argv, 0, args.state_volume, "")
-        with patch.object(kit, "verified_release", return_value=images), patch.object(kit, "run", side_effect=inspect):
+        with patch.object(kit, "verified_release", return_value=self.manifest()), patch.object(kit, "run", side_effect=inspect):
             document = kit.pinned_compose(args, self.root)
         self.assertEqual(document["name"], "aim-install-kit")
         self.assertEqual(document["volumes"]["aim-gateway-state"], {"external": True, "name": args.state_volume})
@@ -377,7 +385,7 @@ class RevisionContracts(unittest.TestCase):
                 self.assertEqual(argv[-2:], ["--pull", "never"])
             return subprocess.CompletedProcess(argv, 0, "", "")
         args = self.compose_args()
-        with patch.object(kit, "ROOT", self.root), patch.object(kit, "verified_release", return_value=self.manifest()["images"]), patch.object(kit, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+        with patch.object(kit, "ROOT", self.root), patch.object(kit, "verified_release", return_value=self.manifest()), patch.object(kit, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
             kit.compose_action(args)
             args.compose_action = "config"
             kit.compose_action(args)
@@ -386,12 +394,43 @@ class RevisionContracts(unittest.TestCase):
         for service in documents[0]["services"].values():
             self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$")
 
+    def test_pair_stops_gateway_and_runs_same_verified_settings_with_terminal(self):
+        args = self.compose_args()
+        args.compose_action = "pair"
+        document = {"name": "aim-install-kit",
+                    "volumes": {"aim-gateway-state": {"name": args.state_volume}},
+                    "services": {"aim-gateway": {"image": GATEWAY_IMAGE}}}
+        calls = []
+
+        def stop(argv, **kwargs):
+            self.assertEqual(argv[-3:], ["-", "stop", "aim-gateway"])
+            self.assertEqual(json.loads(kwargs["input"]), document)
+            calls.append("stop")
+            return subprocess.CompletedProcess(argv, 0)
+
+        def writer(volume, project):
+            self.assertEqual((volume, project), (args.state_volume, document["name"]))
+            calls.append("writer check")
+
+        def pair(argv, **kwargs):
+            self.assertEqual(argv[-5:], ["run", "--rm", "-it", "aim-gateway", "pair"])
+            self.assertEqual(json.loads(Path(argv[argv.index("-f") + 1]).read_text()), document)
+            self.assertEqual(kwargs, {"check": False})
+            calls.append("pair")
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patch.object(kit, "pinned_compose", return_value=document), patch.object(kit, "run", side_effect=stop), \
+                patch.object(kit, "exclusive_state_writer", side_effect=writer), patch.object(kit.subprocess, "run", side_effect=pair), \
+                patch.object(kit.sys.stdin, "isatty", return_value=True), patch.object(kit.sys.stdout, "isatty", return_value=True):
+            self.assertEqual(0, kit.compose_action(args))
+        self.assertEqual(calls, ["stop", "writer check", "pair"])
+
     def test_cutover_refuses_running_legacy_writer_and_allows_stopped_or_own(self):
         args = self.compose_args()
         for running, own, writable, permitted in ((True, False, True, False),
                 (False, False, True, True), (True, True, True, True), (True, False, False, True)):
             container = {"State": {"Running": running},
-                "Config": {"Image": kit.GATEWAY_IMAGE, "Labels": {
+                "Config": {"Image": GATEWAY_IMAGE, "Labels": {
                     "com.docker.compose.project": "aim-install-kit" if own else "legacy",
                     "com.docker.compose.service": "aim-gateway", "com.docker.compose.oneoff": "False"}},
                 "Mounts": [{"Type": "volume", "Name": args.state_volume, "RW": writable, "Destination": "/state"}]}
@@ -410,7 +449,7 @@ class RevisionContracts(unittest.TestCase):
                     compose_calls.append(argv)
                     output = ""
                 return subprocess.CompletedProcess(argv, 0, output, "")
-            with self.subTest(running=running, own=own, writable=writable), patch.object(kit, "ROOT", self.root), patch.object(kit, "verified_release", return_value=self.manifest()["images"]), patch.object(kit, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+            with self.subTest(running=running, own=own, writable=writable), patch.object(kit, "ROOT", self.root), patch.object(kit, "verified_release", return_value=self.manifest()), patch.object(kit, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
                 if permitted:
                     kit.compose_action(args)
                     kit.compose_action(args)
@@ -424,10 +463,33 @@ class RevisionContracts(unittest.TestCase):
         for results in ((1, ""), (0, "not-an-id"), (0, "abcdef123456")):
             with self.subTest(results=results), patch.object(kit, "run", return_value=subprocess.CompletedProcess([], results[0], results[1], "")):
                 with self.assertRaises(kit.ContractError):
-                    kit.exclusive_state_writer("legacy_state", "aim-install-kit")
+                    kit.exclusive_state_writer("legacy_state", "aim-install-kit", GATEWAY_IMAGE)
+
+    def test_restart_requires_running_gateway_from_selected_release(self):
+        args = self.compose_args()
+        args.compose_action = "restart"
+        for running, image in ((False, GATEWAY_IMAGE), (True, "old-image"), (True, GATEWAY_IMAGE)):
+            with self.subTest(running=running, image=image):
+                gateway = {
+                    "State": {"Running": running},
+                    "Config": {"Image": image, "Labels": {"com.docker.compose.project": "aim-install-kit",
+                               "com.docker.compose.service": "aim-gateway", "com.docker.compose.oneoff": "False"}},
+                    "Mounts": [{"Type": "volume", "Name": args.state_volume, "RW": True, "Destination": "/state"}],
+                }
+                replies = [subprocess.CompletedProcess([], 0, output, "") for output in
+                           (args.state_volume, "abcdef123456", json.dumps([gateway]), "")]
+                with patch.object(kit, "ROOT", self.root), patch.object(kit, "verified_release", return_value=self.manifest()), \
+                        patch.object(kit, "run", side_effect=replies) as run, contextlib.redirect_stdout(io.StringIO()):
+                    if running and image == GATEWAY_IMAGE:
+                        self.assertEqual(0, kit.compose_action(args))
+                        self.assertEqual(run.call_args.args[0][-2:], ["restart", "aim-gateway"])
+                    else:
+                        with self.assertRaises(kit.ContractError):
+                            kit.compose_action(args)
+                        self.assertEqual(run.call_count, 3)
 
     def test_own_gateway_does_not_hide_another_writer(self):
-        own = {"State": {"Running": True}, "Config": {"Image": kit.GATEWAY_IMAGE,
+        own = {"State": {"Running": True}, "Config": {"Image": GATEWAY_IMAGE,
             "Labels": {"com.docker.compose.project": "aim-install-kit",
                        "com.docker.compose.service": "aim-gateway", "com.docker.compose.oneoff": "False"}},
             "Mounts": [{"Type": "volume", "Name": "legacy_state", "RW": True, "Destination": "/state"}]}
@@ -438,10 +500,10 @@ class RevisionContracts(unittest.TestCase):
                 subprocess.CompletedProcess([], 0, "abcdef123456\nabcdef123457\n", ""),
                 subprocess.CompletedProcess([], 0, json.dumps(containers), "")]):
                 with self.assertRaises(kit.ContractError):
-                    kit.exclusive_state_writer("legacy_state", "aim-install-kit")
+                    kit.exclusive_state_writer("legacy_state", "aim-install-kit", GATEWAY_IMAGE)
 
     def test_missing_external_volume_creates_nothing(self):
-        with patch.object(kit, "verified_release", return_value=self.manifest()["images"]), patch.object(kit, "run", return_value=subprocess.CompletedProcess([], 1, "", "")) as run:
+        with patch.object(kit, "verified_release", return_value=self.manifest()), patch.object(kit, "run", return_value=subprocess.CompletedProcess([], 1, "", "")) as run:
             with self.assertRaises(kit.ContractError):
                 kit.pinned_compose(self.compose_args(), self.root)
             self.assertEqual(len(run.call_args_list), 1)
@@ -452,7 +514,7 @@ class RevisionContracts(unittest.TestCase):
         args.certificate_mode = "acme"
         args.acme_state_volume = "legacy_certificates"
         args.door_hostname = "data.example.org"
-        with patch.object(kit, "verified_release", return_value=self.manifest()["images"]), patch.object(kit, "existing_volume", side_effect=lambda name: name):
+        with patch.object(kit, "verified_release", return_value=self.manifest()), patch.object(kit, "existing_volume", side_effect=lambda name: name):
             document = kit.pinned_compose(args, self.root)
         self.assertTrue(document["networks"]["acme"]["internal"])
         self.assertEqual(set(document["services"]["https-door"]["networks"]), {"gateway", "acme", "door-ingress"})
@@ -461,7 +523,7 @@ class RevisionContracts(unittest.TestCase):
         self.assertIn({"type": "volume", "source": "acme-certificates", "target": "/data"}, document["services"]["https-door"]["volumes"])
         self.assertNotIn("/data", str(document["services"]["https-door"]["tmpfs"]))
         args.acme_state_volume = args.state_volume
-        with patch.object(kit, "verified_release", return_value=self.manifest()["images"]), patch.object(kit, "existing_volume", side_effect=lambda name: name):
+        with patch.object(kit, "verified_release", return_value=self.manifest()), patch.object(kit, "existing_volume", side_effect=lambda name: name):
             with self.assertRaises(kit.ContractError):
                 kit.pinned_compose(args, self.root)
         path = self.root / "install-kit/own-https/acme-squid.conf"
@@ -601,7 +663,7 @@ class CcRevisionContracts(unittest.TestCase):
     def test_signature_only_sets_integrity_and_unattempted_times_are_null(self):
         args = PreflightContracts.args(self)
         args.manifest = "manifest.json"
-        with patch.object(kit, "check"), patch.object(kit, "verified_release", return_value={}), patch.object(kit.shutil, "which", return_value=None), contextlib.redirect_stdout(io.StringIO()) as output:
+        with patch.object(kit, "check"), patch.object(kit, "verified_release", return_value={"kit_version": "1.2.3", "images": {}}), patch.object(kit.shutil, "which", return_value=None), contextlib.redirect_stdout(io.StringIO()) as output:
             kit.preflight(args)
         rows = {row["code"]: row for row in json.loads(output.getvalue())["checks"]}
         self.assertEqual(rows["integrity"]["outcome"], "pass")

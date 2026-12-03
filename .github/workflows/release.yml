@@ -6,13 +6,18 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing v<semver> tag to build without publishing'
+        description: 'Existing v<semver> tag to dry-run or promote'
         required: true
+        type: string
+      kit_run_id:
+        description: 'Optional tag-push run ID supplying the accepted S1964 kit candidate'
+        required: false
         type: string
 permissions:
   contents: read
 jobs:
   image:
+    if: github.event_name == 'push' || inputs.kit_run_id == ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -33,6 +38,12 @@ jobs:
           test "$(git rev-parse HEAD)" = "$(git rev-list -n 1 "refs/tags/$TAG")"
       - name: Check Compose hardening
         run: python3 scripts/check-compose.py --self-check
+      - name: Check installation kit
+        run: |
+          if [[ -f scripts/check-install-kit.py ]]; then
+            python3 scripts/check-install-kit.py
+            python3 -m unittest discover -s scripts -p 'test_*kit*.py'
+          fi
       - name: Set up pinned Buildx builder
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
@@ -138,6 +149,37 @@ jobs:
           cd dist
           sha256sum aim-gateway.spdx.json compose.yaml > checksums.txt
           echo "Image: ghcr.io/aidotmarket/aim-gateway@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+      - name: Package, sign and verify the installation kit candidate
+        if: github.event_name == 'push' && vars.S1964_KIT_CANDIDATE_TAG == github.ref_name
+        env:
+          TAG: ${{ github.ref_name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SQUID_IMAGE: ${{ vars.S1964_KIT_SQUID_IMAGE }}
+          TLS_PROXY_IMAGE: ${{ vars.S1964_KIT_TLS_PROXY_IMAGE }}
+          PROBE_IMAGE: ${{ vars.S1964_KIT_PROBE_IMAGE }}
+          CLOUDFLARED_IMAGE: ${{ vars.S1964_KIT_CLOUDFLARED_IMAGE }}
+          KIT_PROFILES: ${{ vars.S1964_KIT_PROFILES }}
+          KIT_COMPATIBILITY: ${{ vars.S1964_KIT_COMPATIBILITY }}
+        run: |
+          python3 scripts/generate-kit-manifest.py --tag "$TAG" --digest "$DIGEST" \
+            --sbom dist/aim-gateway.spdx.json --output-dir dist/candidate
+          for helper in "$SQUID_IMAGE" "$TLS_PROXY_IMAGE" "$PROBE_IMAGE" "$CLOUDFLARED_IMAGE"; do
+            docker buildx imagetools inspect "$helper" > /dev/null
+          done
+          cosign sign-blob --yes --bundle dist/candidate/kit-manifest.sigstore.json dist/candidate/kit-manifest.json
+          python3 scripts/verify-kit-manifest.py --release-tag "$TAG" \
+            --manifest dist/candidate/kit-manifest.json --bundle dist/candidate/kit-manifest.sigstore.json \
+            --archive dist/candidate/aim-gateway-kit.tar.gz --root dist/candidate/kit
+          sha256sum dist/candidate/kit-manifest.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'push' && vars.S1964_KIT_CANDIDATE_TAG == github.ref_name
+        with:
+          name: s1964-kit-candidate
+          path: |
+            dist/candidate/aim-gateway-kit.tar.gz
+            dist/candidate/kit-manifest.json
+            dist/candidate/kit-manifest.sigstore.json
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: github.event_name == 'push'
         with:
@@ -163,3 +205,63 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: gh release create "$TAG" dist/aim-gateway.spdx.json dist/compose.yaml dist/checksums.txt --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
+  promote-kit:
+    if: github.event_name == 'workflow_dispatch' && inputs.kit_run_id != '' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: s1964-kit-${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate promotion inputs
+        env:
+          TAG: ${{ inputs.tag }}
+          RUN_ID: ${{ inputs.kit_run_id }}
+          APPROVED_SHA: ${{ vars.S1964_KIT_APPROVED_MANIFEST_SHA256 }}
+        run: |
+          test "$GITHUB_REPOSITORY" = aidotmarket/aim-data-gateway
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$APPROVED_SHA" =~ ^[0-9a-f]{64}$ ]]
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: s1964-kit-candidate
+          path: candidate
+          run-id: ${{ inputs.kit_run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify the exact approved kit and publish assets
+        env:
+          TAG: ${{ inputs.tag }}
+          APPROVED_SHA: ${{ vars.S1964_KIT_APPROVED_MANIFEST_SHA256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd candidate
+          echo "$APPROVED_SHA  kit-manifest.json" | sha256sum -c -
+          curl -fsSL -o "$RUNNER_TEMP/cosign" https://github.com/sigstore/cosign/releases/download/v3.1.3/cosign-linux-amd64
+          echo '4629c757b7618056f8ddd7e2625ae9fdd94c0372a65049520bc7d9df9efc7f71  '"$RUNNER_TEMP/cosign" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/cosign"
+          export PATH="$RUNNER_TEMP:$PATH"
+          cosign verify-blob --offline --bundle kit-manifest.sigstore.json \
+            --certificate-identity "https://github.com/aidotmarket/aim-data-gateway/.github/workflows/release.yml@refs/tags/$TAG" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com kit-manifest.json
+          jq -er '.archive_sha256 | select(test("^[0-9a-f]{64}$")) + "  aim-gateway-kit.tar.gz"' kit-manifest.json | sha256sum -c -
+          mkdir kit
+          tar -xzf aim-gateway-kit.tar.gz -C kit
+          python3 kit/scripts/verify-kit-manifest.py --release-tag "$TAG" \
+            --manifest kit-manifest.json --bundle kit-manifest.sigstore.json --archive aim-gateway-kit.tar.gz
+          mkdir published
+          gh release download "$TAG" --pattern aim-gateway.spdx.json --dir published
+          cmp kit/aim-gateway.spdx.json published/aim-gateway.spdx.json
+          gh release view "$TAG" --json assets --jq '.assets[].name' > published/asset-names.txt
+          for asset in aim-gateway-kit.tar.gz kit-manifest.json kit-manifest.sigstore.json; do
+            if grep -Fxq "$asset" published/asset-names.txt; then
+              gh release download "$TAG" --pattern "$asset" --dir published
+              cmp "$asset" "published/$asset"
+            else
+              gh release upload "$TAG" "$asset"
+            fi
+          done

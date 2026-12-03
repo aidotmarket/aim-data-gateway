@@ -10,9 +10,9 @@ Listing management, pricing, licences, samples, earnings and payouts remain on t
 
 Files stay on your infrastructure. Buyers receive copies. ai.market receives only the information you approve about your files. Use a dedicated folder containing only files you intend to sell.
 
-Use your own secure web address by default. Your IT team needs a public web address, a valid certificate and permission to accept secure web connections. If a third-party service handles those connections, it can see file bytes. Its plan must permit this delivery. Ask IT to review the [preparation guide](docs/release-runbook.md#c0-preparation-status) before choosing a service.
+Use your own HTTPS address by default. Your IT team needs a stable public hostname, a valid certificate and permission to accept secure web connections. A provider that terminates HTTPS can see file bytes. Before using a provider, confirm that you understand this access and separately confirm that its plan permits this delivery. Use a Cloudflare named tunnel only when it is listed in the signed kit and both confirmations are complete. [Preparation guide](docs/release-runbook.md#prepare-pair-and-serve)
 
-The early preparation checks are for Linux servers, Linux cloud machines and Windows 11 Home with WSL2. Exact supported versions still need clean installation tests. This kit does not target Mac.
+The target hosts are Linux servers, Linux cloud VMs and Windows 11 Home with WSL2 and Docker in Linux-container mode. Exact supported versions and architectures depend on clean-host receipts and the promoted kit’s signed compatibility matrix.
 
 On Windows, the PC must stay awake with Docker running. After a reboot, downloads may wait until you sign in and Docker starts. Your company may need a paid Docker Desktop licence. IT must confirm the licence and availability plan before installation. See [Docker's licence terms](https://docs.docker.com/subscription-billing/desktop-license/).
 
@@ -20,7 +20,7 @@ On Windows, the PC must stay awake with Docker running. After a reboot, download
 2. Resolve each reported issue. An unknown result needs a separate check by IT.
 3. Keep the saved connection and web address during repairs or upgrades. Follow the released installation guide for an existing connection.
 
-This early kit does not prove that downloads work. It does not provide the new automatic test download. The planned release will run a 4 KB test every two minutes and about 200 KB of full checks at setup, reconnect, address change and recovery. Those checks are not available in the released gateway used by this preparation kit. Outside download checks and a separate buyer download are still required before claiming setup is complete.
+With automatic verification active, the gateway serves a 4 KB test every two minutes and about 200 KB of full checks at setup, reconnect, address change and recovery. Setup acceptance also requires a distinct real buyer download.
 
 The check does not install, start or upload anything by default. Share only its short report if you choose to do so. A handoff to IT can include the platform, chosen connection, kit version and checklist status. Send it yourself. Keep passwords, private paths and connection secrets out of that handoff.
 
@@ -44,13 +44,15 @@ If company policy permits, IT can use `Set-ExecutionPolicy -Scope Process -Execu
 session policy. Group Policy may prevent it. Do not bypass company policy.
 A 32-bit PowerShell session on x64 Windows is recognized too.
 
-Exit 1 means a failure. Exit 2 means checks remain unknown. Neither is a ready-to-install claim. The machine-readable report contains bounded check codes, outcomes and UTC timestamps. Linux reports also record helper presence. A null check timestamp means no completed check was recorded. The native Windows check never changes firmware, WSL, power, startup or licence settings. IT applies any host changes explicitly under company policy. See the [C0 verification and evidence procedure](docs/release-runbook.md#c0-preparation-status).
+Exit 1 means a failure. Exit 2 means checks remain unknown. The report contains bounded check codes, outcomes and UTC timestamps. Linux reports also record helper presence. IT applies firmware, WSL, power, startup and licence changes under company policy. [Release verification and evidence procedure](docs/release-runbook.md#verify-before-executing-the-kit)
 
-`run` loads `/config/gateway.toml` (or `AIM_GATEWAY_CONFIG`) and uses `/state` (or `AIM_GATEWAY_STATE`). On an empty state volume, released v0.2.4 uses `AIM_PAIRING_CODE` once. C0 does not add the C2 masked `pair` command or wire a new pairing path. Its secret-free profiles are preparation for an already-paired v0.2.4 volume. Do not put bootstrap secrets into the new kit. Later runs load the saved identity and pins, recover the ledger, serve the configured HTTP door, and maintain the outbound control channel. `preview <file-id>` computes the exact local phase 1 and phase 2 payloads without sending them. The design authority is [Gate 1](https://github.com/aidotmarket/runbooks/blob/main/specs/BQ-AIM-DATA-GATEWAY-S1741-GATE1.md) and [Gate 2](https://github.com/aidotmarket/runbooks/blob/main/specs/BQ-AIM-DATA-GATEWAY-S1741-GATE2.md), including Gate 2 Amendment B.
+### Signed installation with Compose
 
-### Existing installation with Compose
+Verify the archive, tag-bound Sigstore bundle, manifest and checksums from your selected release before running the installer. Use `sh kit/install-kit/install.sh pair` with the verified release and local options to stop the gateway and invoke `docker compose run --rm -it aim-gateway pair`. Enter the code only at the masked prompt. Then use `up` and `restart` with the same options. An existing paired volume can proceed directly to `up`. Platform and profile availability follow the promoted kit and its acceptance receipts. [Release, verification and installation commands](docs/release-runbook.md#s1964-signed-installation-kit)
 
-Copy `gateway.example.toml` to `gateway.toml`, create `data/`, and place the files to offer there. Set the one-time `AIM_PAIRING_CODE` in `compose.yaml`, then run `docker compose up --build -d`. Remove the pairing code after the first successful start. The seller's reverse proxy must terminate HTTPS and forward the door to port 8080. `/state` is a named volume; keep it across upgrades. To approve a pending offer when local approval is enabled, run `docker compose exec aim-gateway /aim-gateway approve <file-id>`.
+Keep the exact state volume, saved identity, pins, and hostname during recovery. For rollback, stop the current kit, restore the release pointer to a compatible signed kit, verify it, and bring it up with the retained settings. Never run `docker compose down -v`. [Rollback and uninstall commands](docs/release-runbook.md#restart-rollback-and-uninstall)
+
+The gateway loads `/config/gateway.toml`, keeps identity and pins under `/state`, and resumes the control connection and ledger on start. `aim-gateway preview <file-id>` computes the local phase 1 and phase 2 payloads without sending them. On the running gateway, use `docker compose exec aim-gateway /aim-gateway approve <file-id>` with the verified Compose configuration when local offer approval is enabled.
 
 The container runs as UID 65532 with a read-only root filesystem, zero capabilities, no new privileges, no Docker socket, and no host network or host process namespace. Its only writable mount is `/state`. The gateway checks these controls before reading configuration or state and refuses to start if any is loosened. The customer must restrict outbound access to `api.ai.market:443` with an allowlisting CONNECT proxy or firewall and restricted DNS. The canary checks direct DNS, direct TCP, and the configured proxy on each channel connection and hourly; an open result blocks publishing and new permissions at ai.market.
 

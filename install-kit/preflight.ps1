@@ -9,7 +9,7 @@ trap {
     # Native tools may produce a terminating error on some PowerShell versions.
     # Never expose their raw text, local paths or settings in a shared report.
     if ($Report) {
-        @{schema_version=1; kit_version='0.0.0-c0'; platform='windows_wsl2'; generated_at=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'); checks=@($checks.ToArray())} | ConvertTo-Json -Depth 5 -Compress
+        @{schema_version=1; kit_version='0.0.0-unreleased'; platform='windows_wsl2'; generated_at=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'); checks=@($checks.ToArray())} | ConvertTo-Json -Depth 5 -Compress
     } else {
         Write-Output 'The local check could not finish. Ask IT to check Windows and Docker on this PC, then run the preparation check again.'
     }
@@ -163,7 +163,7 @@ foreach ($code in @('source_uid','state_write','hardening','image_digest','subne
 }
 if (-not $Report) { Write-Output 'Run the Linux check inside the selected serving distribution, then ask IT to complete file access and network checks.' }
 if ($Report) {
-    @{schema_version=1; kit_version='0.0.0-c0'; platform='windows_wsl2'; generated_at=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'); checks=@($checks.ToArray())} | ConvertTo-Json -Depth 5 -Compress
+    @{schema_version=1; kit_version='0.0.0-unreleased'; platform='windows_wsl2'; generated_at=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'); checks=@($checks.ToArray())} | ConvertTo-Json -Depth 5 -Compress
 } else {
     Write-Output 'Preparation is incomplete. Follow the installation guide with IT. Nothing was installed, started or uploaded.'
 }

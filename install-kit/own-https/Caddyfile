@@ -3,9 +3,18 @@
     admin off
     auto_https off
 }
-:8443 {
+{$DOOR_HOSTNAME}:8443 {
     tls /certs/server.pem /certs/server.key
-    header Cache-Control "no-store"
-    header Referrer-Policy "no-referrer"
-    reverse_proxy 172.30.196.2:8080
+    header {
+        >Cache-Control "no-store, no-transform"
+        >Referrer-Policy "no-referrer"
+    }
+    reverse_proxy 172.30.196.2:8080 {
+        transport http {
+            compression off
+        }
+    }
+}
+:8443 {
+    respond 403
 }

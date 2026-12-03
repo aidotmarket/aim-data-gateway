@@ -1,6 +1,5 @@
-# UNADVERTISED / UNVERIFIED V2, V3. No quick tunnel or credential value here.
-# Fixed placeholder only. No executable tunnel entry point is shipped.
-# A future signed, parameterized release must supply the non-secret route inputs.
+# Copy outside the kit and substitute only the named tunnel UUID and hostname.
+# Keep the seller's protected credentials file outside the kit.
 tunnel: 00000000-0000-0000-0000-000000000000
 credentials-file: /run/credentials/tunnel.json
 ingress:
