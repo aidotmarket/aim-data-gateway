@@ -44,7 +44,7 @@ If company policy permits, IT can use `Set-ExecutionPolicy -Scope Process -Execu
 session policy. Group Policy may prevent it. Do not bypass company policy.
 A 32-bit PowerShell session on x64 Windows is recognized too.
 
-Exit 1 means a failure. Exit 2 means checks remain unknown. The report contains bounded check codes, outcomes and UTC timestamps. Linux reports also record helper presence. IT applies firmware, WSL, power, startup and licence changes under company policy. [Release verification and evidence procedure](docs/release-runbook.md#verify-before-executing-the-kit)
+Exit 1 means a failure. Exit 2 means checks remain unknown. The report contains bounded check codes, outcomes and UTC timestamps. Linux prints helper status in local diagnostics. IT applies firmware, WSL, power, startup and licence changes under company policy. [Release verification and evidence procedure](docs/release-runbook.md#verify-before-executing-the-kit)
 
 ### Signed installation with Compose
 

@@ -97,6 +97,7 @@ print(sys.argv[-1])
         self.assertEqual(manifest["images"]["gateway"], GATEWAY)
         with tarfile.open(self.archive) as archive:
             self.assertEqual(set(archive.getnames()), set(manifest["files"]))
+            self.assertIn("SECURITY.md", archive.getnames())
             self.assertTrue(all(entry.isfile() for entry in archive))
         verified = self.verify()
         self.assertEqual(verified.returncode, 0, verified.stderr)
@@ -106,6 +107,46 @@ print(sys.argv[-1])
                 path.write_bytes(original + b"\n")
                 self.assertEqual(self.verify().returncode, 1)
                 path.write_bytes(original)
+
+    def assert_packaged_report(self, result, platform):
+        self.assertIn(result.returncode, (1, 2), result.stderr)
+        self.assertTrue(result.stdout, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(set(report), {"schema_version", "kit_version", "platform", "generated_at", "checks"})
+        self.assertEqual(report["schema_version"], 1)
+        self.assertEqual(report["kit_version"], json.loads(self.manifest.read_text())["kit_version"])
+        self.assertEqual(report["platform"], platform)
+        self.assertEqual(len(report["checks"]), 23)
+        for check in report["checks"]:
+            self.assertEqual(set(check), {"code", "outcome", "checked_at"})
+            self.assertRegex(check["checked_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+
+    def test_packaged_linux_and_wsl_reports_use_signed_version(self):
+        self.package()
+        for platform in ("linux_server", "windows_wsl2"):
+            with self.subTest(platform=platform):
+                result = self.script("check-install-kit.py", "--preflight", "--report", "--platform", platform,
+                                     root=self.root)
+                self.assert_packaged_report(result, platform)
+        self.bundle.write_text("invalid-signature")
+        result = self.script("check-install-kit.py", "--preflight", "--report", root=self.root)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("release signature could not be verified", result.stderr)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable")
+    def test_packaged_windows_report_uses_signed_version(self):
+        self.package()
+        command = ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(self.root / "install-kit/preflight.ps1"),
+                   "-Report"]
+        result = subprocess.run(command, cwd=self.work, env=self.env, capture_output=True, text=True)
+        self.assert_packaged_report(result, "windows_wsl2")
+        # A readable manifest with an invalid signature must produce no report.
+        self.bundle.write_text("invalid-signature")
+        result = subprocess.run(command, cwd=self.work, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("signed kit version could not be verified", result.stderr)
 
     def test_generation_requires_helper_and_gateway_pins(self):
         self.assertEqual(self.generate("latest").returncode, 1)

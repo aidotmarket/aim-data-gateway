@@ -163,6 +163,9 @@ checking the door. Run the read-only native preflight, then run Linux preflight
 inside the same serving WSL2 distribution. The PowerShell installer invokes the
 same verified launcher there. Pass absolute WSL paths and keep protected
 configuration and credentials on the serving distribution's Linux filesystem.
+Keep `kit-manifest.json` and `kit-manifest.sigstore.json` alongside the extracted
+`kit/` directory and make Cosign available on each host running preflight.
+Packaged preflight uses the signed manifest to report the kit version.
 
 Create a new named local Docker volume explicitly for a first pairing. Docker
 initializes its empty `/state` directory from the pinned image with UID 65532.

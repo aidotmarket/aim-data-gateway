@@ -5,19 +5,22 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $checks = [System.Collections.Generic.List[object]]::new()
 $script:hasFailure = $false
+$kitVersion = '0.0.0-unreleased'
+function Write-Report {
+    @{schema_version=1; kit_version=$kitVersion; platform='windows_wsl2'; generated_at=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'); checks=@($checks.ToArray())} | ConvertTo-Json -Depth 5 -Compress
+}
 trap {
     # Native tools may produce a terminating error on some PowerShell versions.
     # Never expose their raw text, local paths or settings in a shared report.
     if ($Report) {
-        @{schema_version=1; kit_version='0.0.0-unreleased'; platform='windows_wsl2'; generated_at=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'); checks=@($checks.ToArray())} | ConvertTo-Json -Depth 5 -Compress
+        Write-Report
     } else {
         Write-Output 'The local check could not finish. Ask IT to check Windows and Docker on this PC, then run the preparation check again.'
     }
     exit 1
 }
 function Add-Check([string]$Code, [string]$Outcome, [string]$Message) {
-    $checkedAt = $null
-    if ($Outcome -ne 'unknown') { $checkedAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    $checkedAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
     $checks.Add(@{code=$Code; outcome=$Outcome; checked_at=$checkedAt})
     if ($Outcome -eq 'fail') { $script:hasFailure = $true }
     if (-not $Report -and $Message) { Write-Output $Message }
@@ -32,6 +35,35 @@ function Invoke-ReadOnlyNative([string]$Program, [string[]]$Arguments) {
     } catch {
         return @{Output=@(); ExitCode=1}
     } finally { $ErrorActionPreference = $savedPreference }
+}
+$kitRoot = Split-Path -Parent $PSScriptRoot
+if (Test-Path -LiteralPath (Join-Path $kitRoot 'aim-gateway.spdx.json') -PathType Leaf) {
+    try {
+        $releaseRoot = Split-Path -Parent $kitRoot
+        $manifestPath = Join-Path $releaseRoot 'kit-manifest.json'
+        $bundlePath = Join-Path $releaseRoot 'kit-manifest.sigstore.json'
+        $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
+        $version = $manifest.kit_version
+        if ($manifest.schema_version -ne 2 -or $version -isnot [string] -or $version.Length -gt 128 -or
+            $version -cnotmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?\z' -or
+            $manifest.gateway_version -cne $version) {
+            throw 'Invalid release manifest.'
+        }
+        $identity = 'https://github.com/aidotmarket/aim-data-gateway/.github/workflows/release.yml@refs/tags/v' + $version
+        $cosign = Get-Command cosign -CommandType Application | Select-Object -First 1
+        $signature = Invoke-ReadOnlyNative $cosign.Source @('verify-blob', '--offline', '--bundle', $bundlePath,
+            '--certificate-identity', $identity, '--certificate-oidc-issuer', 'https://token.actions.githubusercontent.com',
+            $manifestPath)
+        if ($signature.ExitCode -ne 0) { throw 'Invalid release signature.' }
+        foreach ($file in @('install-kit/preflight.ps1', 'aim-gateway.spdx.json')) {
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $kitRoot $file)).Hash.ToLowerInvariant()
+            if ($actual -cne $manifest.files.$file) { throw 'The extracted kit does not match the release.' }
+        }
+        $kitVersion = $version
+    } catch {
+        [Console]::Error.WriteLine('The signed kit version could not be verified. Keep the release manifest and signature bundle next to the extracted kit and check that Cosign is installed.')
+        exit 1
+    }
 }
 function Test-Virtualization([bool]$HypervisorPresent, [object[]]$Processors) {
     return $HypervisorPresent -or ($Processors.Count -gt 0 -and
@@ -163,7 +195,7 @@ foreach ($code in @('source_uid','state_write','hardening','image_digest','subne
 }
 if (-not $Report) { Write-Output 'Run the Linux check inside the selected serving distribution, then ask IT to complete file access and network checks.' }
 if ($Report) {
-    @{schema_version=1; kit_version='0.0.0-unreleased'; platform='windows_wsl2'; generated_at=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'); checks=@($checks.ToArray())} | ConvertTo-Json -Depth 5 -Compress
+    Write-Report
 } else {
     Write-Output 'Preparation is incomplete. Follow the installation guide with IT. Nothing was installed, started or uploaded.'
 }

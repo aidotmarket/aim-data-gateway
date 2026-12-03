@@ -32,7 +32,7 @@ FILES = (
     "install-kit/own-https/Caddyfile", "install-kit/own-https/Caddyfile.acme",
     "install-kit/own-https/network-probe.py", "install-kit/own-https/compose.acme.yaml",
     "install-kit/own-https/acme-squid.conf", "install-kit/cloudflare-named/compose.yaml",
-    "install-kit/cloudflare-named/config.yaml", "README.md", "docs/release-runbook.md",
+    "install-kit/cloudflare-named/config.yaml", "README.md", "SECURITY.md", "docs/release-runbook.md",
 )
 
 
@@ -414,21 +414,43 @@ def pinned_compose(args, root=None):
     return document
 
 
-def exclusive_state_writer(volume, project, gateway_image=None, require_running=False):
-    message = "Stop the old gateway and every other writer of the selected state volume before cutover. Storage ownership could not be confirmed."
-    missing = "Start the selected signed release with up before restarting its gateway."
-    listed = run(["docker", "ps", "--all", "--quiet", "--filter", "volume=" + volume])
+def inspected_containers(message, *filters):
+    command = ["docker", "ps", "--all", "--quiet"]
+    for selection in filters:
+        command.extend(["--filter", selection])
+    listed = run(command)
     require(listed.returncode == 0, message)
     ids = listed.stdout.split()
     require(all(re.fullmatch(r"[0-9a-f]{12,64}", value) for value in ids), message)
     if not ids:
-        require(not require_running, missing)
-        return
-    inspected = run(["docker", "inspect", *ids])
+        return []
+    inspected = run(["docker", "inspect", "--type", "container", *ids])
     require(inspected.returncode == 0, message)
     try:
         containers = json.loads(inspected.stdout)
         require(isinstance(containers, list) and len(containers) == len(ids), message)
+    except ValueError:
+        raise ContractError(message) from None
+    return containers
+
+
+def project_state_volume(volume, project):
+    message = "The Compose project's gateway state mount differs or could not be confirmed. Use its existing state volume and retry."
+    containers = inspected_containers(message, "label=com.docker.compose.project=" + project,
+                                      "label=com.docker.compose.service=aim-gateway")
+    try:
+        for container in containers:
+            mounts = [mount for mount in container["Mounts"] if mount["Destination"] == "/state"]
+            require(len(mounts) == 1 and mounts[0]["Type"] == "volume" and mounts[0]["Name"] == volume, message)
+    except (ValueError, KeyError, TypeError):
+        raise ContractError(message) from None
+
+
+def exclusive_state_writer(volume, project, gateway_image=None, require_running=False):
+    message = "Stop the old gateway and every other writer of the selected state volume before cutover. Storage ownership could not be confirmed."
+    missing = "Start the selected signed release with up before restarting its gateway."
+    containers = inspected_containers(message, "volume=" + volume)
+    try:
         own_writers = 0
         for container in containers:
             if not container["State"]["Running"]:
@@ -462,6 +484,8 @@ def compose_action(args):
                "--project-directory", str(ROOT / "install-kit"), "-f"]
     volume = document["volumes"]["aim-gateway-state"]["name"]
     gateway = document["services"]["aim-gateway"]["image"]
+    if action in ("pair", "up", "restart", "stop"):
+        project_state_volume(volume, document["name"])
     if action == "pair":
         require(sys.stdin.isatty() and sys.stdout.isatty(), "Pair from an interactive terminal.")
         stopped = run(command + ["-", "stop", "aim-gateway"], input=config)
@@ -532,11 +556,24 @@ finally:
     return "pass" if result.returncode == 0 else "fail"
 
 
+def preflight_release(args):
+    if args.manifest or args.bundle or args.release_tag or args.start_probes or args.check_source or args.check_state_write:
+        return verified_release(args.manifest, args.bundle, args.release_tag, ROOT)
+    # The release procedure extracts kit/ alongside the downloaded signed manifest.
+    if (ROOT / SBOM).exists():
+        manifest_path = ROOT.parent / "kit-manifest.json"
+        bundle_path = ROOT.parent / "kit-manifest.sigstore.json"
+        manifest = load_json(manifest_path)
+        version = manifest["kit_version"]
+        require(isinstance(version, str), "The kit version could not be read. Restore the signed release manifest.")
+        return verified_release(manifest_path, bundle_path, "v" + version, ROOT)
+    return None
+
+
 def preflight(args):
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     outcomes = dict.fromkeys(CHECKS, "unknown")
     messages = []
-    helpers = {"https-door": "not_checked", "named-tunnel": "unselected"}
     def result(code, outcome, message):
         outcomes[code] = outcome
         messages.append(message)
@@ -560,12 +597,10 @@ def preflight(args):
             result("docker_installed", "fail", "Docker Compose is missing. Ask IT to install Compose, then rerun this check.")
     check()
     # Static source validation alone is not a pass for live hardening or isolation.
-    images = None
-    kit_version = "0.0.0-unreleased"
-    if args.manifest or args.bundle or args.release_tag or args.start_probes or args.check_source or args.check_state_write:
-        release = verified_release(args.manifest, args.bundle, args.release_tag)
-        images = release["images"]
-        kit_version = release["kit_version"]
+    release = preflight_release(args)
+    images = release["images"] if release else None
+    kit_version = release["kit_version"] if release else "0.0.0-unreleased"
+    if release:
         outcomes["integrity"] = "pass"
     if args.check_source or args.check_state_write:
         require(target and images is not None, "File checks need Linux and a verified release.")
@@ -632,7 +667,11 @@ def preflight(args):
         require(door["HostConfig"].get("Dns") == ["127.0.0.1"]
                 and "DOOR_HOSTNAME=" + args.door_hostname in door["Config"].get("Env", []),
                 "The door hostname or restricted DNS differs from the selected signed profile.")
-        helpers["https-door"] = "running"
+        helper_status = "HTTPS door is running. The named tunnel was outside the selected checks."
+        if args.report:
+            print(helper_status, file=sys.stderr)
+        else:
+            messages.append(helper_status)
         name = "aim-c0-probe-" + uuid.uuid4().hex
         for owner, options, marker in ((container, [], "isolation-negative-probes:pass"),
                                       (door, ["--door"], "door-negative-probes:pass")):
@@ -658,8 +697,8 @@ def preflight(args):
         "Files stay on your machine. Buyers receive copies. ai.market receives only approved information about them.",
         "Use your own secure web address. Third-party connection services can see file bytes and must permit this delivery. Ask IT to review the guide before choosing one.",
     ])
-    report = {"schema_version": 1, "kit_version": kit_version, "platform": args.platform,
-              "generated_at": now, "helpers": helpers, "checks": [{"code": code, "outcome": outcome, "checked_at": now if outcome != "unknown" else None} for code, outcome in outcomes.items()]}
+    report = {"schema_version": 1, "kit_version": kit_version, "platform": args.platform, "generated_at": now,
+              "checks": [{"code": code, "outcome": outcome, "checked_at": now} for code, outcome in outcomes.items()]}
     if args.report:
         print(json.dumps(report, separators=(",", ":")))
     else:
