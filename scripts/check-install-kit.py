@@ -17,7 +17,10 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 GATEWAY_REPO = "ghcr.io/aidotmarket/aim-gateway"
 RELEASE_URL = "https://github.com/aidotmarket/aim-data-gateway"
-TAG = r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?"
+VERSION_NUMBER = r"(?:0|[1-9][0-9]*)"
+PRERELEASE = rf"(?:{VERSION_NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+TAG = re.compile(rf"v{VERSION_NUMBER}\.{VERSION_NUMBER}\.{VERSION_NUMBER}"
+                 rf"(?:-{PRERELEASE}(?:\.{PRERELEASE})*)?")
 IMAGE_KEYS = {"gateway", "squid", "tls_proxy", "probe", "cloudflared"}
 PROFILES = {"own-https", "own-https-acme", "cloudflare-named"}
 PLATFORMS = ("linux_server", "linux_cloud", "windows_wsl2")
@@ -295,7 +298,7 @@ def validate_manifest(manifest, tag, root):
 
 
 def verified_release(manifest_path, bundle_path, release_tag, root=ROOT):
-    require(manifest_path and bundle_path and release_tag and re.fullmatch(TAG, release_tag),
+    require(manifest_path and bundle_path and release_tag and TAG.fullmatch(release_tag),
             "Signed release information is missing. Obtain the released kit and verification bundle before starting containers.")
     require(shutil.which("cosign"), "The release checker is missing. Ask IT to install Cosign, then verify the released kit again.")
     result = run(["cosign", "verify-blob", "--offline", "--bundle", str(bundle_path),
@@ -560,9 +563,11 @@ def preflight_release(args):
     if args.manifest or args.bundle or args.release_tag or args.start_probes or args.check_source or args.check_state_write:
         return verified_release(args.manifest, args.bundle, args.release_tag, ROOT)
     # The release procedure extracts kit/ alongside the downloaded signed manifest.
-    if (ROOT / SBOM).exists():
-        manifest_path = ROOT.parent / "kit-manifest.json"
-        bundle_path = ROOT.parent / "kit-manifest.sigstore.json"
+    release_root = ROOT.parent
+    manifest_path = release_root / "kit-manifest.json"
+    bundle_path = release_root / "kit-manifest.sigstore.json"
+    if any(path.exists() for path in (manifest_path, bundle_path, release_root / "kit-manifest.json.bundle",
+                                      release_root / SBOM, ROOT / SBOM)):
         manifest = load_json(manifest_path)
         version = manifest["kit_version"]
         require(isinstance(version, str), "The kit version could not be read. Restore the signed release manifest.")

@@ -36,16 +36,21 @@ function Invoke-ReadOnlyNative([string]$Program, [string[]]$Arguments) {
         return @{Output=@(); ExitCode=1}
     } finally { $ErrorActionPreference = $savedPreference }
 }
-$kitRoot = Split-Path -Parent $PSScriptRoot
-if (Test-Path -LiteralPath (Join-Path $kitRoot 'aim-gateway.spdx.json') -PathType Leaf) {
-    try {
-        $releaseRoot = Split-Path -Parent $kitRoot
-        $manifestPath = Join-Path $releaseRoot 'kit-manifest.json'
-        $bundlePath = Join-Path $releaseRoot 'kit-manifest.sigstore.json'
+try {
+    $kitRoot = Split-Path -Parent $PSScriptRoot
+    $releaseRoot = Split-Path -Parent $kitRoot
+    $manifestPath = Join-Path $releaseRoot 'kit-manifest.json'
+    $bundlePath = Join-Path $releaseRoot 'kit-manifest.sigstore.json'
+    if ((Test-Path -LiteralPath $manifestPath) -or (Test-Path -LiteralPath $bundlePath) -or
+        (Test-Path -LiteralPath (Join-Path $releaseRoot 'kit-manifest.json.bundle')) -or
+        (Test-Path -LiteralPath (Join-Path $releaseRoot 'aim-gateway.spdx.json')) -or
+        (Test-Path -LiteralPath (Join-Path $kitRoot 'aim-gateway.spdx.json'))) {
         $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
         $version = $manifest.kit_version
+        $number = '(?:0|[1-9][0-9]*)'
+        $prerelease = "(?:$number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
         if ($manifest.schema_version -ne 2 -or $version -isnot [string] -or $version.Length -gt 128 -or
-            $version -cnotmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?\z' -or
+            $version -cnotmatch "\A$number\.$number\.$number(?:-$prerelease(?:\.$prerelease)*)?\z" -or
             $manifest.gateway_version -cne $version) {
             throw 'Invalid release manifest.'
         }
@@ -60,10 +65,10 @@ if (Test-Path -LiteralPath (Join-Path $kitRoot 'aim-gateway.spdx.json') -PathTyp
             if ($actual -cne $manifest.files.$file) { throw 'The extracted kit does not match the release.' }
         }
         $kitVersion = $version
-    } catch {
-        [Console]::Error.WriteLine('The signed kit version could not be verified. Keep the release manifest and signature bundle next to the extracted kit and check that Cosign is installed.')
-        exit 1
     }
+} catch {
+    [Console]::Error.WriteLine('The signed kit version could not be verified. Keep the release manifest and signature bundle next to the extracted kit and check that Cosign is installed.')
+    exit 1
 }
 function Test-Virtualization([bool]$HypervisorPresent, [object[]]$Processors) {
     return $HypervisorPresent -or ($Processors.Count -gt 0 -and

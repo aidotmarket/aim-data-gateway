@@ -24,7 +24,7 @@ def main():
     root = kit["ROOT"]
     output = args.output_dir
     try:
-        kit["require"](re.fullmatch(kit["TAG"], args.tag) and re.fullmatch(r"sha256:[0-9a-f]{64}", args.digest),
+        kit["require"](kit["TAG"].fullmatch(args.tag) and re.fullmatch(r"sha256:[0-9a-f]{64}", args.digest),
                        "The release tag or gateway digest is invalid.")
         kit["check"](root)
         images = {role: os.environ.get(role.upper() + "_IMAGE", "") for role in kit["IMAGE_KEYS"] - {"gateway"}}

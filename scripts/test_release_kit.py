@@ -32,7 +32,7 @@ class ReleaseKitTests(unittest.TestCase):
         self.manifest = self.output / MANIFEST
         self.bundle = self.output / BUNDLE
         self.archive = self.output / ARCHIVE
-        self.env = dict(os.environ, KIT_PROFILES="own-https own-https-acme cloudflare-named",
+        self.env = dict(os.environ, KIT_PROFILES="own-https own-https-acme cloudflare-named", KIT_TEST_RELEASE_TAG=TAG,
                         PATH=str(self.work) + os.pathsep + os.environ["PATH"])
         self.env["KIT_COMPATIBILITY"] = json.dumps({platform: "test fixture" for platform in
                                                    ("linux_server", "linux_cloud", "windows_wsl2")})
@@ -41,10 +41,10 @@ class ReleaseKitTests(unittest.TestCase):
         for key in ("GATEWAY_IMAGE", "AIM_GATEWAY_IMAGE_DIGEST"):
             self.env.pop(key, None)
         self.stub("cosign", """
-import hashlib, sys
+import hashlib, os, sys
 from pathlib import Path
 args = sys.argv[1:]
-identity = "https://github.com/aidotmarket/aim-data-gateway/.github/workflows/release.yml@refs/tags/v1.2.3"
+identity = "https://github.com/aidotmarket/aim-data-gateway/.github/workflows/release.yml@refs/tags/" + os.environ["KIT_TEST_RELEASE_TAG"]
 assert args[:2] == ["verify-blob", "--offline"]
 assert args[args.index("--certificate-identity") + 1] == identity
 assert args[args.index("--certificate-oidc-issuer") + 1] == "https://token.actions.githubusercontent.com"
@@ -67,17 +67,41 @@ print(sys.argv[-1])
         return subprocess.run([sys.executable, str(root / "scripts" / name), *map(str, args)],
                               cwd=self.work, env=self.env, capture_output=True, text=True)
 
-    def generate(self, digest=DIGEST):
-        return self.script("generate-kit-manifest.py", "--tag", TAG, "--digest", digest,
+    def generate(self, digest=DIGEST, *, tag=TAG):
+        return self.script("generate-kit-manifest.py", "--tag", tag, "--digest", digest,
                            "--sbom", self.sbom, "--output-dir", self.output)
 
     def sign_fixture(self):
         self.bundle.write_text(hashlib.sha256(self.manifest.read_bytes()).hexdigest())
 
-    def package(self):
-        result = self.generate()
+    def package(self, tag=TAG):
+        result = self.generate(tag=tag)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.env["KIT_TEST_RELEASE_TAG"] = tag
         self.sign_fixture()
+
+    def remove_packaged_sbom(self):
+        self.package()
+        shutil.copyfile(self.bundle, self.output / "kit-manifest.json.bundle")
+        (self.root / "aim-gateway.spdx.json").unlink()
+
+    def sign_leading_zero_prerelease(self):
+        tag = "v1.2.3-01"
+        manifest = json.loads(self.manifest.read_text())
+        manifest["kit_version"] = manifest["gateway_version"] = tag[1:]
+        manifest["links"]["sbom"] = manifest["links"]["sbom"].replace(self.env["KIT_TEST_RELEASE_TAG"], tag)
+        self.manifest.write_text(json.dumps(manifest))
+        self.env["KIT_TEST_RELEASE_TAG"] = tag
+        self.sign_fixture()
+
+    def shell_preflight(self, platform):
+        command = ["sh", str(self.root / "install-kit/preflight.sh"), "--report", "--platform", platform]
+        return subprocess.run(command, cwd=self.work, env=self.env, capture_output=True, text=True)
+
+    def powershell_preflight(self):
+        command = ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(self.root / "install-kit/preflight.ps1"),
+                   "-Report"]
+        return subprocess.run(command, cwd=self.work, env=self.env, capture_output=True, text=True)
 
     def release_options(self):
         return ("--release-tag", TAG, "--manifest", self.manifest, "--bundle", self.bundle)
@@ -137,13 +161,54 @@ print(sys.argv[-1])
     @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable")
     def test_packaged_windows_report_uses_signed_version(self):
         self.package()
-        command = ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(self.root / "install-kit/preflight.ps1"),
-                   "-Report"]
-        result = subprocess.run(command, cwd=self.work, env=self.env, capture_output=True, text=True)
-        self.assert_packaged_report(result, "windows_wsl2")
+        self.assert_packaged_report(self.powershell_preflight(), "windows_wsl2")
         # A readable manifest with an invalid signature must produce no report.
         self.bundle.write_text("invalid-signature")
-        result = subprocess.run(command, cwd=self.work, env=self.env, capture_output=True, text=True)
+        result = self.powershell_preflight()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("signed kit version could not be verified", result.stderr)
+
+    def test_packaged_linux_and_wsl_preflight_reject_missing_sbom(self):
+        self.remove_packaged_sbom()
+        for platform in ("linux_server", "windows_wsl2"):
+            with self.subTest(platform=platform):
+                result = self.shell_preflight(platform)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("Part of the kit is missing or linked", result.stderr)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable")
+    def test_packaged_windows_preflight_rejects_missing_sbom(self):
+        self.remove_packaged_sbom()
+        result = self.powershell_preflight()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("signed kit version could not be verified", result.stderr)
+
+    def test_generation_validates_prerelease_identifiers(self):
+        result = self.generate(tag="v1.2.3-01")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("release tag or gateway digest is invalid", result.stderr)
+        self.assertFalse(self.output.exists())
+        self.package(tag="v1.2.3-rc.1")
+        self.assertEqual(json.loads(self.manifest.read_text())["kit_version"], "1.2.3-rc.1")
+
+    def test_python_preflight_validates_prerelease_identifiers(self):
+        self.package(tag="v1.2.3-rc.1")
+        self.assert_packaged_report(self.shell_preflight("linux_server"), "linux_server")
+        self.sign_leading_zero_prerelease()
+        result = self.shell_preflight("linux_server")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("Signed release information is missing", result.stderr)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable")
+    def test_powershell_preflight_validates_prerelease_identifiers(self):
+        self.package(tag="v1.2.3-rc.1")
+        self.assert_packaged_report(self.powershell_preflight(), "windows_wsl2")
+        self.sign_leading_zero_prerelease()
+        result = self.powershell_preflight()
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, "")
         self.assertIn("signed kit version could not be verified", result.stderr)
