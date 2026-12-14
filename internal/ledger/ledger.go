@@ -193,11 +193,6 @@ func (l *Ledger) ReconcileReceipts(ctx context.Context, seq uint64) error {
 	return err
 }
 
-func (l *Ledger) ResetReceiptDelivery(ctx context.Context) error {
-	_, err := l.DB.ExecContext(ctx, `UPDATE receipts_outbox SET sent_at=NULL`)
-	return err
-}
-
 // A receipt is delivered only after an ack or a later authoritative resume.
 func (l *Ledger) MarkReceiptDelivered(ctx context.Context, seq uint64) error {
 	_, err := l.DB.ExecContext(ctx, `UPDATE receipts_outbox SET sent_at=? WHERE seq=? AND sent_at IS NULL`, now(), seq)
@@ -266,13 +261,6 @@ func (l *Ledger) Permission(ctx context.Context, jti string) (Permission, error)
 func (l *Ledger) CloseExpired(ctx context.Context, at int64) error {
 	_, e := l.DB.ExecContext(ctx, `UPDATE permissions SET state='closed',closed_at=? WHERE state IN ('issued','bound') AND td<=?`, now(), at)
 	return e
-}
-func (l *Ledger) Revoke(ctx context.Context, jti string) (wire.RevokeAck, error) {
-	a := wire.RevokeAck{Op: "revoke_ack", JTI: jti, StateBefore: "unknown"}
-	e := tx(ctx, l.DB, func(t *sql.Tx) error {
-		return revokeTx(ctx, t, jti, &a)
-	})
-	return a, e
 }
 func (l *Ledger) RevokeInstruction(ctx context.Context, iid, jti string) (wire.RevokeAck, error) {
 	var a wire.RevokeAck
