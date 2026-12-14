@@ -1,4 +1,4 @@
-package awsverification
+package cloudverification
 
 import (
 	"bytes"
@@ -14,24 +14,27 @@ import (
 	core "github.com/aidotmarket/aim-data-gateway/verification"
 )
 
-func tableFormat(f string) bool { return f == "csv" || f == "tsv" || f == "jsonl" || f == "parquet" }
+type RangeSource interface {
+	core.Source
+	OpenRange(ctx context.Context, id string, off, n int64) (io.ReadCloser, error)
+	Head(ctx context.Context, id string) (core.Member, error)
+}
+
+func TableFormat(f string) bool { return f == "csv" || f == "tsv" || f == "jsonl" || f == "parquet" }
 
 type tableSource struct {
-	*Source
+	RangeSource
 	members []core.Member
 }
 
 func (s tableSource) Members() []core.Member { return s.members }
 
-type probeResult struct {
+type ProbeResult struct {
 	core.ProbeResult
-	CensusPreflight *censusPreflight
+	CensusPreflight *core.CensusPreflight
 }
 
-// censusPreflight is the closed, aggregate-only free-check wire contract.
-type censusPreflight = core.CensusPreflight
-
-type preflightTotals struct {
+type PreflightTotals struct {
 	KnownProcessedBytes         int64 `json:"known_processed_bytes"`
 	KnownReadableStoredBytes    int64 `json:"known_readable_stored_bytes"`
 	UnknownExpansionContainers  int64 `json:"unknown_expansion_containers"`
@@ -39,20 +42,21 @@ type preflightTotals struct {
 	ZipEntries                  int64 `json:"zip_entries"`
 	ArchiveGetRequests          int64 `json:"archive_get_requests"`
 }
-type preflightMember struct {
-	preflightTotals
-	err error
+
+type PreflightMember struct {
+	PreflightTotals
+	Err error
 }
 
 // Census members never enter core.Probe: it intentionally scans its whole source.
-func probe(ctx context.Context, src *Source, p core.Policy) (out probeResult, err error) {
+func Probe(ctx context.Context, src RangeSource, p core.Policy) (out ProbeResult, err error) {
 	if p.ScanMode != core.ContentCensusV1 {
 		out.ProbeResult, err = core.Probe(ctx, src, p)
 		return
 	}
 	tables, census := []core.Member{}, []core.Member{}
 	for _, m := range src.Members() {
-		if tableFormat(m.Format) {
+		if TableFormat(m.Format) {
 			tables = append(tables, m)
 		} else {
 			census = append(census, m)
@@ -71,8 +75,8 @@ func probe(ctx context.Context, src *Source, p core.Policy) (out probeResult, er
 	if len(census) == 0 {
 		return out, ctx.Err()
 	}
-	totals := preflightTotals{}
-	results := make([]preflightMember, len(census))
+	totals := PreflightTotals{}
+	results := make([]PreflightMember, len(census))
 	var wg sync.WaitGroup
 	jobs := make(chan int)
 	for worker := 0; worker < min(16, len(census)); worker++ {
@@ -80,7 +84,7 @@ func probe(ctx context.Context, src *Source, p core.Policy) (out probeResult, er
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
-				results[i] = preflight(ctx, src, census[i], p)
+				results[i] = Preflight(ctx, src, census[i], p)
 			}
 		}()
 	}
@@ -91,8 +95,8 @@ func probe(ctx context.Context, src *Source, p core.Policy) (out probeResult, er
 	wg.Wait()
 	var total int64
 	for i, r := range results {
-		if r.err != nil {
-			return out, r.err
+		if r.Err != nil {
+			return out, r.Err
 		}
 		if census[i].Size > math.MaxInt64-total {
 			return out, core.ErrResourceLimit
@@ -120,10 +124,11 @@ func probe(ctx context.Context, src *Source, p core.Policy) (out probeResult, er
 	out.EstimatedMaxInputTokens += core.CensusAdvisoryTokens
 	return out, ctx.Err()
 }
-func preflight(ctx context.Context, src *Source, m core.Member, p core.Policy) preflightMember {
+
+func Preflight(ctx context.Context, src RangeSource, m core.Member, p core.Policy) PreflightMember {
 	kind := inventory.ArchiveFormat(m.Format)
 	if kind == "" {
-		return preflightMember{preflightTotals: preflightTotals{KnownProcessedBytes: m.Size, KnownReadableStoredBytes: m.Size}}
+		return PreflightMember{PreflightTotals: PreflightTotals{KnownProcessedBytes: m.Size, KnownReadableStoredBytes: m.Size}}
 	}
 	n, off := min(m.Size, int64(64<<10)), int64(0)
 	if kind == "zip" {
@@ -131,28 +136,26 @@ func preflight(ctx context.Context, src *Source, m core.Member, p core.Policy) p
 		off = m.Size - n
 	}
 	if n == 0 {
-		return preflightMember{preflightTotals: preflightTotals{ArchiveGetRequests: 1}}
+		return PreflightMember{PreflightTotals: PreflightTotals{ArchiveGetRequests: 1}}
 	}
 	r, err := src.OpenRange(ctx, m.Identity, off, n)
 	if err != nil {
-		return preflightMember{err: err}
+		return PreflightMember{Err: err}
 	}
 	defer r.Close()
 	stop := context.AfterFunc(ctx, func() { r.Close() })
 	defer stop()
 	b, err := io.ReadAll(io.LimitReader(r, n+1))
 	if err != nil {
-		return preflightMember{err: err}
+		return PreflightMember{Err: err}
 	}
 	if int64(len(b)) != n {
-		return preflightMember{err: core.ErrArtifactChanged}
+		return PreflightMember{Err: core.ErrArtifactChanged}
 	}
 	if kind == "zip" {
 		z := core.PreflightZip(b, m.Size, p)
 		if z.Reason != "" {
-			// Even an unopened/over-cap ZIP contributes its directory count, when
-			// the bounded tail contains an end record, and its planned tail GET.
-			out := preflightMember{preflightTotals: preflightTotals{ArchiveGetRequests: 1}}
+			out := PreflightMember{PreflightTotals: PreflightTotals{ArchiveGetRequests: 1}}
 			for i := len(b) - 22; i >= max(0, len(b)-65557); i-- {
 				if bytes.Equal(b[i:i+4], []byte("PK\x05\x06")) && i+22+int(binary.LittleEndian.Uint16(b[i+20:])) == len(b) {
 					out.ZipEntries = min(int64(binary.LittleEndian.Uint16(b[i+10:])), 10001)
@@ -161,25 +164,21 @@ func preflight(ctx context.Context, src *Source, m core.Member, p core.Policy) p
 			}
 			return out
 		}
-		return zipPreflight(z, b, m.Size, p)
+		return ZipPreflight(z, b, m.Size, p)
 	}
-	// Only decode enough to validate the first tar header; expansion stays unknown.
 	g, err := gzip.NewReader(bytes.NewReader(b))
 	if err != nil {
-		return preflightMember{preflightTotals: preflightTotals{ArchiveGetRequests: 1}}
+		return PreflightMember{PreflightTotals: PreflightTotals{ArchiveGetRequests: 1}}
 	}
 	defer g.Close()
 	var header [512]byte
 	if _, err = io.ReadFull(g, header[:]); err != nil || !inventory.IsTarHeader(header[:]) {
-		return preflightMember{preflightTotals: preflightTotals{ArchiveGetRequests: 1}}
+		return PreflightMember{PreflightTotals: PreflightTotals{ArchiveGetRequests: 1}}
 	}
-	return preflightMember{preflightTotals: preflightTotals{UnknownExpansionContainers: 1, UnknownExpansionStoredBytes: m.Size, ArchiveGetRequests: 1}}
+	return PreflightMember{PreflightTotals: PreflightTotals{UnknownExpansionContainers: 1, UnknownExpansionStoredBytes: m.Size, ArchiveGetRequests: 1}}
 }
 
-// Mirror C1 planZip using the already validated directory; no member data is read.
-// q counts selected, valid, unencrypted Store/Deflate extents. d counts the
-// optional full-hash prefix GET, decided at plan time (never from actual GETs).
-func zipPreflight(z core.ZipPreflight, tail []byte, size int64, p core.Policy) (out preflightMember) {
+func ZipPreflight(z core.ZipPreflight, tail []byte, size int64, p core.Policy) (out PreflightMember) {
 	out.ZipEntries, out.ArchiveGetRequests = int64(min(len(z.Reader.File), 10001)), 1
 	offsets := make([]int64, len(z.Reader.File))
 	bounds := make([]int64, len(offsets))
@@ -235,4 +234,31 @@ func zipPreflight(z core.ZipPreflight, tail []byte, size int64, p core.Policy) (
 		out.ArchiveGetRequests++
 	}
 	return
+}
+
+func HeadMembers(ctx context.Context, s RangeSource) error {
+	members := s.Members()
+	errs := make([]error, len(members))
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for worker := 0; worker < min(16, len(members)); worker++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				_, errs[i] = s.Head(ctx, members[i].Identity)
+			}
+		}()
+	}
+	for i := range members {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }

@@ -171,7 +171,7 @@ func TestZipPreflightPlanCountsAndCaps(t *testing.T) {
 				t.Fatal(z.Reason)
 			}
 			got := zipPreflight(z, data[max(0, len(data)-(1<<20)):], int64(len(data)), p)
-			if got.err != nil || got.KnownProcessedBytes != tc.known || got.KnownReadableStoredBytes != tc.readable || got.ZipEntries != tc.entries || got.ArchiveGetRequests != tc.gets {
+			if got.Err != nil || got.KnownProcessedBytes != tc.known || got.KnownReadableStoredBytes != tc.readable || got.ZipEntries != tc.entries || got.ArchiveGetRequests != tc.gets {
 				t.Fatalf("got %+v; want %+v", got, tc)
 			}
 		})
@@ -203,7 +203,7 @@ func TestArchivePreflightRefusedAndUnconfirmedCounts(t *testing.T) {
 			p := scanPolicy(wire.ScanJob{Payload: map[string]any{"scan_mode": core.ContentCensusV1}}, nil)
 			got := preflight(ctx, src, src.Members()[0], p)
 			want := preflightTotals{ZipEntries: tc.entries, ArchiveGetRequests: 1}
-			if got.err != nil || got.preflightTotals != want {
+			if got.Err != nil || got.PreflightTotals != want {
 				t.Fatalf("got %+v; want %+v", got, want)
 			}
 		})
@@ -229,7 +229,7 @@ func TestZipPreflightGETFormulaMatchesC1(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c := &collectedCommitments{Digests: map[string]string{}}
+			c := &collectedCommitments{Commitments: Commitments{}, Digests: map[string]string{}}
 			p := scanPolicy(wire.ScanJob{Payload: map[string]any{"scan_mode": core.ContentCensusV1, "planned_processed_bytes": json.Number(fmt.Sprint(censusR1ArchiveAllowanceBytes))}}, c)
 			planned := preflight(ctx, src, src.Members()[0], p)
 			p.RunStats = &core.RunStats{}
