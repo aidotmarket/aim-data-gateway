@@ -383,7 +383,7 @@ func (d *Door) download(w http.ResponseWriter, r *http.Request, fid string) {
 		fail(w, 409, "file_changed")
 		return
 	}
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Unix(p.TransferDeadline, 0))
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Unix(max(p.TransferDeadline, now+60), 0))
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", safeName(f.DisplayName)))
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Content-Type", "application/octet-stream")

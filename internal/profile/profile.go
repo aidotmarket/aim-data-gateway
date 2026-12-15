@@ -3,6 +3,7 @@ package profile
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -15,6 +16,7 @@ import (
 	"math/bits"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aidotmarket/aim-data-gateway/internal/config"
@@ -83,14 +85,8 @@ func infer(v string) string {
 func (a *accumulator) hllAdd(s string) {
 	h := sha256.Sum256([]byte(s))
 	v := binary.BigEndian.Uint64(h[:8])
-	idx := v >> (64 - 14)
-	rank := bits.LeadingZeros64(v<<14) + 1
-	if rank > 51 {
-		rank = 51
-	}
-	if a.hll[idx] < uint8(rank) {
-		a.hll[idx] = uint8(rank)
-	}
+	idx, rank := v>>(64-14), uint8(min(bits.LeadingZeros64(v<<14)+1, 51))
+	a.hll[idx] = max(a.hll[idx], rank)
 }
 func (a *accumulator) bucket() string {
 	const m = 1 << 14
@@ -160,11 +156,24 @@ func File(r inventory.Record, rule config.Columns) (Description, error) {
 var errTooManyColumns = errors.New("too many columns")
 var ErrGatewayTimeout = errors.New("gateway_timeout")
 
+func effectiveMedia(r inventory.Record) string {
+	if r.Phase1.MediaType != "application/gzip" && r.Phase1.MediaType != "application/octet-stream" {
+		return r.Phase1.MediaType
+	}
+	n := strings.ToLower(r.Path)
+	for _, p := range [4][2]string{{".csv.gz", "text/csv"}, {".tsv.gz", "text/tab-separated-values"}, {".jsonl.gz", "application/x-ndjson"}, {".ndjson.gz", "application/x-ndjson"}} {
+		if strings.HasSuffix(n, p[0]) {
+			return p[1]
+		}
+	}
+	return ""
+}
+
 func FileContext(ctx context.Context, r inventory.Record, rule config.Columns) (Description, error) {
 	if e := checkDeadline(ctx); e != nil {
 		return Description{}, e
 	}
-	switch r.Phase1.MediaType {
+	switch effectiveMedia(r) {
 	case "text/csv", "text/tab-separated-values", "application/x-ndjson", "application/vnd.apache.parquet":
 	default:
 		return opaque(inventory.SHAHex(r)), nil
@@ -174,8 +183,7 @@ func FileContext(ctx context.Context, r inventory.Record, rule config.Columns) (
 		return Description{}, e
 	}
 	defer f.Close()
-	stop := context.AfterFunc(ctx, func() { _ = f.Close() })
-	defer stop()
+	defer context.AfterFunc(ctx, func() { _ = f.Close() })()
 	d, e := fileFromReader(ctx, r, rule, f)
 	if timeout := checkDeadline(ctx); timeout != nil {
 		return Description{}, timeout
@@ -188,15 +196,27 @@ func fileFromReader(ctx context.Context, r inventory.Record, rule config.Columns
 	if e != nil {
 		return Description{}, e
 	}
-	sha := inventory.SHAHex(r)
+	sha, mt, rd := inventory.SHAHex(r), effectiveMedia(r), io.Reader(f)
+	isGz := r.Phase1.MediaType == "application/gzip" || (r.Phase1.MediaType == "application/octet-stream" && mt != "")
+	if isGz {
+		gz, ge := gzip.NewReader(f)
+		if ge != nil {
+			return opaque(sha), f.verify()
+		}
+		defer gz.Close()
+		rd = io.LimitReader(gz, max(int64(64<<20), r.Phase1.SizeBytes*20))
+	}
 	var d Description
-	switch r.Phase1.MediaType {
+	switch mt {
 	case "application/x-ndjson":
-		d, e = jsonLines(ctx, f, rule, sha)
+		d, e = jsonLines(ctx, rd, rule, sha)
 	case "application/vnd.apache.parquet":
 		d, e = parquetFile(ctx, f, rule, sha)
 	default:
-		d, e = delimited(ctx, f, r.Phase1.MediaType, rule, sha)
+		d, e = delimited(ctx, rd, mt, rule, sha)
+	}
+	if isGz && e != nil && !errors.Is(e, errSourceChanged) && !errors.Is(e, ErrGatewayTimeout) && checkDeadline(ctx) == nil {
+		d, e = opaque(sha), nil
 	}
 	if e == nil {
 		e = f.verify()
@@ -435,62 +455,40 @@ func parquetType(t parquet.Type) string {
 		return "string"
 	}
 }
+func readBatch[T any](n int64, defs, reps []int16, read func(int64, []T, []int16, []int16) (int64, int, error), fmtVal func(T) string) (int64, []string, error) {
+	v := make([]T, n)
+	total, count, e := read(n, v, defs, reps)
+	out := make([]string, count)
+	for i, z := range v[:count] {
+		out[i] = fmtVal(z)
+	}
+	return total, out, e
+}
 func readParquetColumn(ctx context.Context, c file.ColumnChunkReader, rows int64, a *accumulator) error {
-	defs := make([]int16, 1024)
-	reps := make([]int16, 1024)
-	remaining := rows
-	for remaining > 0 {
+	defs, reps := make([]int16, 1024), make([]int16, 1024)
+	for remaining := rows; remaining > 0; {
 		if e := checkDeadline(ctx); e != nil {
 			return e
 		}
 		n := min(remaining, 1024)
 		var total int64
-		var read int
+		var values []string
 		var e error
-		values := make([]string, 0, n)
 		switch x := c.(type) {
 		case *file.Int32ColumnChunkReader:
-			v := make([]int32, n)
-			total, read, e = x.ReadBatch(n, v, defs, reps)
-			for _, z := range v[:read] {
-				values = append(values, strconv.FormatInt(int64(z), 10))
-			}
+			total, values, e = readBatch(n, defs, reps, x.ReadBatch, func(z int32) string { return strconv.FormatInt(int64(z), 10) })
 		case *file.Int64ColumnChunkReader:
-			v := make([]int64, n)
-			total, read, e = x.ReadBatch(n, v, defs, reps)
-			for _, z := range v[:read] {
-				values = append(values, strconv.FormatInt(z, 10))
-			}
+			total, values, e = readBatch(n, defs, reps, x.ReadBatch, func(z int64) string { return strconv.FormatInt(z, 10) })
 		case *file.Float32ColumnChunkReader:
-			v := make([]float32, n)
-			total, read, e = x.ReadBatch(n, v, defs, reps)
-			for _, z := range v[:read] {
-				values = append(values, strconv.FormatFloat(float64(z), 'g', -1, 32))
-			}
+			total, values, e = readBatch(n, defs, reps, x.ReadBatch, func(z float32) string { return strconv.FormatFloat(float64(z), 'g', -1, 32) })
 		case *file.Float64ColumnChunkReader:
-			v := make([]float64, n)
-			total, read, e = x.ReadBatch(n, v, defs, reps)
-			for _, z := range v[:read] {
-				values = append(values, strconv.FormatFloat(z, 'g', -1, 64))
-			}
+			total, values, e = readBatch(n, defs, reps, x.ReadBatch, func(z float64) string { return strconv.FormatFloat(z, 'g', -1, 64) })
 		case *file.BooleanColumnChunkReader:
-			v := make([]bool, n)
-			total, read, e = x.ReadBatch(n, v, defs, reps)
-			for _, z := range v[:read] {
-				values = append(values, strconv.FormatBool(z))
-			}
+			total, values, e = readBatch(n, defs, reps, x.ReadBatch, strconv.FormatBool)
 		case *file.ByteArrayColumnChunkReader:
-			v := make([]parquet.ByteArray, n)
-			total, read, e = x.ReadBatch(n, v, defs, reps)
-			for _, z := range v[:read] {
-				values = append(values, string(z))
-			}
+			total, values, e = readBatch(n, defs, reps, x.ReadBatch, func(z parquet.ByteArray) string { return string(z) })
 		case *file.FixedLenByteArrayColumnChunkReader:
-			v := make([]parquet.FixedLenByteArray, n)
-			total, read, e = x.ReadBatch(n, v, defs, reps)
-			for _, z := range v[:read] {
-				values = append(values, string(z))
-			}
+			total, values, e = readBatch(n, defs, reps, x.ReadBatch, func(z parquet.FixedLenByteArray) string { return string(z) })
 		default:
 			return errors.New("unsupported parquet physical type")
 		}
@@ -501,10 +499,8 @@ func readParquetColumn(ctx context.Context, c file.ColumnChunkReader, rows int64
 			return io.ErrUnexpectedEOF
 		}
 		remaining -= total
-		vi := 0
-		for j := int64(0); j < total; j++ {
-			valid := c.Descriptor().MaxDefinitionLevel() == 0 || defs[j] == c.Descriptor().MaxDefinitionLevel()
-			if valid {
+		for j, vi := int64(0), 0; j < total; j++ {
+			if c.Descriptor().MaxDefinitionLevel() == 0 || defs[j] == c.Descriptor().MaxDefinitionLevel() {
 				a.hllAdd(values[vi])
 				vi++
 			} else {
