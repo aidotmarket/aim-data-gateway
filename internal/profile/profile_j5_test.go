@@ -70,3 +70,64 @@ func TestJ507GzipTabularProfiles(t *testing.T) {
 		}
 	}
 }
+
+// writeRepetitiveGz streams header + line repeated until > total bytes of
+// decompressed data, producing a tiny, >1000x-compressible gzip file.
+func writeRepetitiveGz(t *testing.T, path, header, line string, total int) {
+	t.Helper()
+	out, e := os.Create(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer out.Close()
+	w := gzip.NewWriter(out)
+	chunk := bytes.Repeat([]byte(line), (1<<20)/len(line))
+	written, _ := w.Write([]byte(header))
+	for written <= total {
+		n, e := w.Write(chunk)
+		if e != nil {
+			t.Fatal(e)
+		}
+		written += n
+	}
+	if e := w.Close(); e != nil {
+		t.Fatal(e)
+	}
+}
+
+// HIGH-57-1: io.LimitReader reports a clean io.EOF at the decompression cap, so
+// a >20x-compressible file used to be profiled from a truncated prefix and
+// signed with a falsified RowCount. Exceeding the cap must fail closed to opaque.
+func TestJ507GzipDecompressionCapFailsClosedToOpaque(t *testing.T) {
+	if testing.Short() {
+		t.Skip("streams >64 MiB of decompressed data")
+	}
+	root := t.TempDir()
+	over := 64<<20 + 4096
+	writeRepetitiveGz(t, filepath.Join(root, "ticks.csv.gz"), "id,v\n", "1,a\n", over)
+	writeRepetitiveGz(t, filepath.Join(root, "ticks.jsonl.gz"), "", "{\"v\":1}\n", over)
+	if e := os.WriteFile(filepath.Join(root, "small.csv.gz"), gzBytes(t, "id,v\n1,a\n2,b\n3,c\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	key, _ := ids.Derive(make([]byte, 32))
+	records, e := inventory.Scan(config.Config{Sources: []config.Source{{Name: "s", Path: root}}}, key)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, r := range records {
+		d, err := File(r, config.Columns{})
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", r.Path, err)
+		}
+		switch filepath.Base(r.Path) {
+		case "ticks.csv.gz", "ticks.jsonl.gz":
+			if d.RowCount != 0 || len(d.Columns) != 0 {
+				t.Fatalf("%s: over-cap gzip must be opaque, got rows=%d cols=%d", r.Path, d.RowCount, len(d.Columns))
+			}
+		case "small.csv.gz":
+			if d.RowCount != 3 || len(d.Columns) != 2 {
+				t.Fatalf("small.csv.gz: got rows=%d cols=%d, want 3/2", d.RowCount, len(d.Columns))
+			}
+		}
+	}
+}

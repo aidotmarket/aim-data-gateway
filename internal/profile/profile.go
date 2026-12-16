@@ -196,15 +196,15 @@ func fileFromReader(ctx context.Context, r inventory.Record, rule config.Columns
 	if e != nil {
 		return Description{}, e
 	}
-	sha, mt, rd := inventory.SHAHex(r), effectiveMedia(r), io.Reader(f)
-	isGz := r.Phase1.MediaType == "application/gzip" || (r.Phase1.MediaType == "application/octet-stream" && mt != "")
-	if isGz {
+	sha, mt, rd, lr := inventory.SHAHex(r), effectiveMedia(r), io.Reader(f), (*io.LimitedReader)(nil)
+	if r.Phase1.MediaType == "application/gzip" || (r.Phase1.MediaType == "application/octet-stream" && mt != "") {
 		gz, ge := gzip.NewReader(f)
 		if ge != nil {
 			return opaque(sha), f.verify()
 		}
 		defer gz.Close()
-		rd = io.LimitReader(gz, max(int64(64<<20), r.Phase1.SizeBytes*20))
+		lr = &io.LimitedReader{R: gz, N: max(int64(64<<20), min(r.Phase1.SizeBytes, 1<<56)*20) + 1} // +1: N==0 means cap exceeded
+		rd = lr
 	}
 	var d Description
 	switch mt {
@@ -215,7 +215,7 @@ func fileFromReader(ctx context.Context, r inventory.Record, rule config.Columns
 	default:
 		d, e = delimited(ctx, rd, mt, rule, sha)
 	}
-	if isGz && e != nil && !errors.Is(e, errSourceChanged) && !errors.Is(e, ErrGatewayTimeout) && checkDeadline(ctx) == nil {
+	if lr != nil && (lr.N == 0 && e == nil || e != nil && !errors.Is(e, errSourceChanged) && !errors.Is(e, ErrGatewayTimeout) && checkDeadline(ctx) == nil) {
 		d, e = opaque(sha), nil
 	}
 	if e == nil {
