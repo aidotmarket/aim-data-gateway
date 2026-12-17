@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -31,7 +32,17 @@ func deadlineServer(t *testing.T, h http.Handler) *httptest.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &httptest.Server{Listener: l, Config: &http.Server{Handler: h}}
+	s := &httptest.Server{Listener: l, Config: &http.Server{
+		Handler: h,
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			// Limit queued server bytes so an idle reader causes backpressure
+			// without constraining how quickly it can drain after the deadline.
+			if err := conn.(*net.TCPConn).SetWriteBuffer(64 << 10); err != nil {
+				t.Error(err)
+			}
+			return ctx
+		},
+	}}
 	s.Start()
 	t.Cleanup(s.Close)
 	return s
@@ -146,9 +157,6 @@ func TestDownloadStalledReaderDeadlines(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			if err := conn.SetReadBuffer(4096); err != nil {
-				t.Fatal(err)
-			}
 			if err := conn.SetDeadline(time.Now().Add(14 * time.Second)); err != nil {
 				t.Fatal(err)
 			}
@@ -192,6 +200,9 @@ func TestDownloadStalledReaderDeadlines(t *testing.T) {
 			case <-time.After(time.Until(wait)):
 				t.Fatal("stalled write held the handler past its deadline")
 			}
+			if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
 			n, err := io.Copy(io.Discard, res.Body)
 			if !errors.Is(err, io.ErrUnexpectedEOF) || n <= 0 || n >= int64(len(block)) {
 				t.Fatalf("want a truncated first block, received %d bytes: %v", n, err)
@@ -201,7 +212,7 @@ func TestDownloadStalledReaderDeadlines(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-			case <-time.After(time.Until(wait)):
+			case <-time.After(time.Second):
 				t.Fatal("concurrent request did not exit after stalled write")
 			}
 			assertDeadlineSettlement(t, d, n)
