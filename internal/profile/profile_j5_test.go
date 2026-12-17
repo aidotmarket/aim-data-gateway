@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aidotmarket/aim-data-gateway/internal/config"
@@ -23,6 +24,28 @@ func gzBytes(t *testing.T, raw string) []byte {
 		t.Fatal(e)
 	}
 	return buf.Bytes()
+}
+
+func TestJ507OverlongCSVRecordFailsClosed(t *testing.T) {
+	body := "id,v\n1,\"" + strings.Repeat("data\n", (16<<20)/5+1) + "\"\n"
+	for _, zipped := range []bool{false, true} {
+		raw := []byte(body)
+		if zipped {
+			raw = gzBytes(t, body)
+		}
+		r := inventoryBody(t, raw)
+		if zipped {
+			path := filepath.Join(r.Root, "data.csv.gz")
+			if err := os.Rename(r.Path, path); err != nil {
+				t.Fatal(err)
+			}
+			r.Path, r.RelativePath = path, filepath.Base(path)
+		}
+		d, err := File(r, config.Columns{Header: []string{"id", "v"}})
+		if err != nil || d.RowCount != 0 || len(d.Columns) != 0 {
+			t.Fatalf("gzip=%v: overlong record returned %+v: %v", zipped, d, err)
+		}
+	}
 }
 
 func TestJ507GzipTabularProfiles(t *testing.T) {
@@ -48,20 +71,21 @@ func TestJ507GzipTabularProfiles(t *testing.T) {
 		byName[filepath.Base(r.Path)] = r
 	}
 	for _, tc := range []struct {
-		name string
-		rows int64
-		cols int
+		name   string
+		rows   int64
+		cols   int
+		header []string
 	}{
-		{"sales.csv.gz", 2, 2},
-		{"metrics.tsv.gz", 2, 2},
-		{"events.jsonl.gz", 2, 2},
-		{"corrupt.csv.gz", 0, 0},
+		{"sales.csv.gz", 2, 2, []string{"id", "amount"}},
+		{"metrics.tsv.gz", 2, 2, []string{"k", "v"}},
+		{"events.jsonl.gz", 2, 2, nil},
+		{"corrupt.csv.gz", 0, 0, []string{"id", "amount"}},
 	} {
 		rec, ok := byName[tc.name]
 		if !ok {
 			t.Fatalf("missing scanned record %s", tc.name)
 		}
-		d, err := File(rec, config.Columns{})
+		d, err := File(rec, config.Columns{Header: tc.header})
 		if err != nil {
 			t.Fatalf("%s: unexpected error: %v", tc.name, err)
 		}
@@ -115,7 +139,7 @@ func TestJ507GzipDecompressionCapFailsClosedToOpaque(t *testing.T) {
 		t.Fatal(e)
 	}
 	for _, r := range records {
-		d, err := File(r, config.Columns{})
+		d, err := File(r, config.Columns{Header: []string{"id", "v"}})
 		if err != nil {
 			t.Fatalf("%s: unexpected error: %v", r.Path, err)
 		}

@@ -16,6 +16,7 @@ type Source struct {
 	Path string `toml:"path"`
 }
 type Columns struct {
+	Header []string          `toml:"header"`
 	Rename map[string]string `toml:"rename"`
 	Drop   []string          `toml:"drop"`
 }

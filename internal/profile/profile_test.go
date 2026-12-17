@@ -67,9 +67,12 @@ func TestAllNullAndDeadline(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	d, e := File(records[0], config.Columns{})
+	d, e := File(records[0], config.Columns{Header: []string{"a", "b"}})
 	if e != nil {
 		t.Fatal(e)
+	}
+	if len(d.Columns) != 2 {
+		t.Fatal(d)
 	}
 	for _, col := range d.Columns {
 		if col.Type != "string" {
@@ -108,7 +111,7 @@ func TestTextProfiles(t *testing.T) {
 		t.Fatal(e)
 	}
 	for _, r := range records {
-		d, e := File(r, config.Columns{Rename: map[string]string{"keep": "public"}, Drop: []string{"secret"}})
+		d, e := File(r, config.Columns{Header: []string{"keep", "secret"}, Rename: map[string]string{"keep": "public"}, Drop: []string{"secret"}})
 		if e != nil {
 			t.Fatal(e)
 		}

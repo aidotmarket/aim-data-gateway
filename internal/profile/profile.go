@@ -14,6 +14,7 @@ import (
 	"io"
 	"math"
 	"math/bits"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -154,10 +155,12 @@ func File(r inventory.Record, rule config.Columns) (Description, error) {
 }
 
 var errTooManyColumns = errors.New("too many columns")
+var errHeaderMismatch = errors.New("delimited header does not match local schema")
+var errRecordTooLong = errors.New("delimited record too long")
 var ErrGatewayTimeout = errors.New("gateway_timeout")
 
 func effectiveMedia(r inventory.Record) string {
-	if r.Phase1.MediaType != "application/gzip" && r.Phase1.MediaType != "application/octet-stream" {
+	if r.Phase1.MediaType != "application/octet-stream" {
 		return r.Phase1.MediaType
 	}
 	n := strings.ToLower(r.Path)
@@ -197,7 +200,7 @@ func fileFromReader(ctx context.Context, r inventory.Record, rule config.Columns
 		return Description{}, e
 	}
 	sha, mt, rd, lr := inventory.SHAHex(r), effectiveMedia(r), io.Reader(f), (*io.LimitedReader)(nil)
-	if r.Phase1.MediaType == "application/gzip" || (r.Phase1.MediaType == "application/octet-stream" && mt != "") {
+	if r.Phase1.MediaType == "application/octet-stream" {
 		gz, ge := gzip.NewReader(f)
 		if ge != nil {
 			return opaque(sha), f.verify()
@@ -206,14 +209,23 @@ func fileFromReader(ctx context.Context, r inventory.Record, rule config.Columns
 		lr = &io.LimitedReader{R: gz, N: max(int64(64<<20), min(r.Phase1.SizeBytes, 1<<56)*20) + 1} // +1: N==0 means cap exceeded
 		rd = lr
 	}
-	var d Description
-	switch mt {
-	case "application/x-ndjson":
-		d, e = jsonLines(ctx, rd, rule, sha)
-	case "application/vnd.apache.parquet":
+	d := opaque(sha)
+	if mt == "application/vnd.apache.parquet" {
 		d, e = parquetFile(ctx, f, rule, sha)
-	default:
-		d, e = delimited(ctx, rd, mt, rule, sha)
+	} else {
+		br := bufio.NewReaderSize(rd, inventory.DetectPrefixSize)
+		var prefix []byte
+		prefix, e = br.Peek(inventory.DetectPrefixSize)
+		if e == io.EOF {
+			e = nil
+		}
+		if e == nil && inventory.Detect(prefix) == mt {
+			if mt == "application/x-ndjson" {
+				d, e = jsonLines(ctx, br, rule, sha)
+			} else if len(rule.Header) != 0 {
+				d, e = delimited(ctx, br, mt, rule, sha)
+			}
+		}
 	}
 	if lr != nil && (lr.N == 0 && e == nil || e != nil && !errors.Is(e, errSourceChanged) && !errors.Is(e, ErrGatewayTimeout) && checkDeadline(ctx) == nil) {
 		d, e = opaque(sha), nil
@@ -244,7 +256,7 @@ func (r *rec) fallback(ctx context.Context, sha string, e error) (Description, e
 	var ce *csv.ParseError
 	var se *json.SyntaxError
 	var te *json.UnmarshalTypeError
-	if errors.As(e, &ce) && (errors.Is(e, csv.ErrBareQuote) || errors.Is(e, csv.ErrQuote)) || errors.As(e, &se) || errors.As(e, &te) || errors.Is(e, errTooManyColumns) || errors.Is(e, bufio.ErrTooLong) {
+	if errors.As(e, &ce) && (errors.Is(e, csv.ErrBareQuote) || errors.Is(e, csv.ErrQuote)) || errors.As(e, &se) || errors.As(e, &te) || errors.Is(e, errTooManyColumns) || errors.Is(e, bufio.ErrTooLong) || errors.Is(e, errHeaderMismatch) || errors.Is(e, errRecordTooLong) {
 		_, e = io.Copy(io.Discard, r)
 		if r.err != nil {
 			e = r.err
@@ -264,19 +276,45 @@ func checkDeadline(ctx context.Context) error {
 	}
 	return nil
 }
+
+// Bound each CSV read, including records that span physical lines. InputOffset
+// excludes bytes prefetched by csv.Reader, while offset counts all bytes read.
+type delimitedReader struct {
+	io.Reader
+	offset int64
+	limit  int64
+}
+
+func (r *delimitedReader) Read(p []byte) (int, error) {
+	left := r.limit - r.offset
+	if left <= 0 {
+		return 0, errRecordTooLong
+	}
+	n, e := r.Reader.Read(p[:min(int64(len(p)), left)])
+	r.offset += int64(n)
+	return n, e
+}
+
 func delimited(ctx context.Context, f io.Reader, mediaType string, rule config.Columns, sha string) (Description, error) {
 	rr := &rec{r: f}
-	cr := csv.NewReader(rr)
+	const maxRecordBytes = 16 << 20
+	bounded := &delimitedReader{Reader: rr, limit: maxRecordBytes}
+	cr := csv.NewReader(bounded)
 	if mediaType == "text/tab-separated-values" {
 		cr.Comma = '\t'
 	}
 	cr.FieldsPerRecord = -1
+	// A data row can look exactly like a header. Only a matching local schema
+	// authorizes names, and the exported names come from that schema.
 	names, e := cr.Read()
 	if e != nil {
 		return rr.fallback(ctx, sha, e)
 	}
-	acc := make([]*accumulator, len(names))
-	for i, n := range names {
+	if !slices.Equal(names, rule.Header) {
+		return rr.fallback(ctx, sha, errHeaderMismatch)
+	}
+	acc := make([]*accumulator, len(rule.Header))
+	for i, n := range rule.Header {
 		if !dropped(rule, n) {
 			acc[i] = &accumulator{name: n}
 		}
@@ -286,6 +324,7 @@ func delimited(ctx context.Context, f io.Reader, mediaType string, rule config.C
 		if e := checkDeadline(ctx); e != nil {
 			return Description{}, e
 		}
+		bounded.limit = cr.InputOffset() + maxRecordBytes
 		values, e := cr.Read()
 		if e == io.EOF {
 			break

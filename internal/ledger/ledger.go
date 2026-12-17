@@ -449,11 +449,14 @@ func (l *Ledger) Reserve(ctx context.Context, p wire.Permission, start, end int6
 		if err != nil && err != sql.ErrNoRows {
 			return err
 		}
-		if err == nil && (oid != p.OrderID || fid != p.FileID || sha != p.SHA256 || sd != p.StartDeadline || td != p.TransferDeadline || ro != p.ResumeOffset || (state != "bound" && state != "issued")) {
+		if err == nil && (oid != p.OrderID || fid != p.FileID || sha != p.SHA256 || sd != p.StartDeadline || td != p.TransferDeadline || ro != p.ResumeOffset) {
 			return ErrClosed
 		}
 		if time.Now().Unix() >= p.TransferDeadline || (state != "bound" && time.Now().Unix() >= p.StartDeadline) {
 			return ErrDeadline
+		}
+		if err == nil && state != "bound" && state != "issued" {
+			return ErrClosed
 		}
 		var revoked int
 		if qerr := t.QueryRowContext(ctx, `SELECT count(*) FROM revocations WHERE jti=?`, p.JTI).Scan(&revoked); qerr != nil {
@@ -630,8 +633,8 @@ func (l *Ledger) Progress(ctx context.Context, id, writtenThrough int64) error {
 }
 
 // WriteChunk holds the order/file barrier through the network write. A stalled
-// buyer therefore delays other responses for that same file until the writer's
-// transfer deadline; this is required so none writes after completion closes it.
+// buyer delays other responses for that file until the network write returns.
+// This barrier prevents writes after completion closes the permission.
 func (l *Ledger) WriteChunk(ctx context.Context, id int64, data []byte, write func([]byte) (int, error)) (int, error) {
 	keyOID, keyFID, e := l.requestKey(ctx, id)
 	if e != nil {
@@ -646,7 +649,7 @@ func (l *Ledger) WriteChunk(ctx context.Context, id int64, data []byte, write fu
 	if e != nil {
 		return 0, e
 	}
-	if open != 1 || state != "bound" {
+	if open != 1 {
 		return 0, ErrClosed
 	}
 	if time.Now().Unix() >= td {
@@ -654,6 +657,9 @@ func (l *Ledger) WriteChunk(ctx context.Context, id int64, data []byte, write fu
 			return 0, e
 		}
 		return 0, ErrDeadline
+	}
+	if state != "bound" {
+		return 0, ErrClosed
 	}
 	var complete int
 	if e = l.DB.QueryRowContext(ctx, `SELECT count(*) FROM completed WHERE oid=? AND fid=?`, oid, fid).Scan(&complete); e != nil {
@@ -708,7 +714,9 @@ func (l *Ledger) WriteChunk(ctx context.Context, id int64, data []byte, write fu
 		if e = l.CloseExpired(context.Background(), time.Now().Unix()); e != nil {
 			return written, e
 		}
-		return written, ErrDeadline
+		if written < len(data) || writeErr != nil {
+			return written, ErrDeadline
+		}
 	}
 	return written, writeErr
 }

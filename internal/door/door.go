@@ -383,7 +383,12 @@ func (d *Door) download(w http.ResponseWriter, r *http.Request, fid string) {
 		fail(w, 409, "file_changed")
 		return
 	}
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Unix(max(p.TransferDeadline, now+60), 0))
+	controller := http.NewResponseController(w)
+	transferDeadline := time.Unix(p.TransferDeadline, 0)
+	const (
+		writeTimeout = 10 * time.Second
+		writeSize    = 256 << 10
+	)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", safeName(f.DisplayName)))
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -405,38 +410,74 @@ func (d *Door) download(w http.ResponseWriter, r *http.Request, fid string) {
 		hi := int(min(int64(blockLen), end-blockStart+1))
 		for lo < hi {
 			n, e := d.Ledger.WriteChunk(ctx, req.ID, buf[lo:hi], func(b []byte) (int, error) {
+				now := time.Now()
+				if !now.Before(transferDeadline) {
+					return 0, ledger.ErrDeadline
+				}
+				if err := controller.SetWriteDeadline(minTime(transferDeadline, now.Add(writeTimeout))); err != nil {
+					return 0, err
+				}
 				if !committed {
+					status := http.StatusOK
 					if partial {
-						w.WriteHeader(206)
+						status = http.StatusPartialContent
 					}
 					committed = true
+					w.WriteHeader(status)
+					// Flush headers separately so a partial body write can be
+					// accounted for using its returned byte count.
+					if err := controller.Flush(); err != nil {
+						return 0, err
+					}
 				}
-				return w.Write(b)
+				if !time.Now().Before(transferDeadline) {
+					return 0, ledger.ErrDeadline
+				}
+				n, err := w.Write(b[:min(len(b), writeSize)])
+				if err == nil {
+					// Small writes may only reach net/http's buffer. Require a
+					// successful flush before checkpointing them.
+					if err = controller.Flush(); err != nil {
+						return 0, err
+					}
+				}
+				return n, err
 			})
 			if n > 0 {
 				lo += n
 				pos += int64(n)
 			}
-			if errors.Is(e, ledger.ErrDeadline) {
+			if errors.Is(e, ledger.ErrDeadline) || errors.Is(e, os.ErrDeadlineExceeded) {
 				outcome = "aborted_deadline"
 			}
 			if errors.Is(e, ledger.ErrProgress) {
 				settle = false
 			}
 			if e != nil || n == 0 {
-				if !committed && (errors.Is(e, ledger.ErrClosed) || errors.Is(e, ledger.ErrDeadline)) {
+				if !committed {
 					w.Header().Del("Content-Length")
 					w.Header().Del("Content-Range")
-					if errors.Is(e, ledger.ErrDeadline) {
+					w.Header().Del("Content-Disposition")
+					switch {
+					case errors.Is(e, ledger.ErrDeadline):
+						_ = controller.SetWriteDeadline(time.Now().Add(writeTimeout))
 						fail(w, 403, "permission_expired")
-					} else {
+					case errors.Is(e, ledger.ErrClosed):
 						fail(w, 403, "permission_closed")
+					default:
+						fail(w, 500, "internal_error")
 					}
 				}
 				return
 			}
 		}
 	}
+}
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 func safeName(s string) string {
 	s = filepath.Base(s)

@@ -161,8 +161,16 @@ func post(ctx context.Context, client *http.Client, url string, body map[string]
 		if response.StatusCode == http.StatusNotFound && body["signature"] != nil && reply.Error.Code == "pairing_registration_absent" {
 			return Pins{}, errUnpaired
 		}
-		if body["signature"] == nil && response.StatusCode >= 400 && response.StatusCode < 500 && response.StatusCode != http.StatusTooManyRequests && reply.Error.Code != "" && reply.Error.Code != "pairing_retry" {
-			return Pins{}, fmt.Errorf("pairing rejected (%s): check your pairing code or create a new pairing attempt in the dashboard", reply.Error.Code)
+		if body["signature"] == nil && response.StatusCode >= 400 && response.StatusCode < 500 &&
+			response.StatusCode != http.StatusRequestTimeout && response.StatusCode != http.StatusTooManyRequests {
+			switch reply.Error.Code {
+			case "invalid_pairing_code":
+				return Pins{}, errors.New("pairing rejected: check your pairing code")
+			case "pairing_code_expired":
+				return Pins{}, errors.New("pairing code expired: create a new pairing attempt in the dashboard")
+			case "pairing_creation_retired":
+				return Pins{}, errors.New("pairing attempt retired: create a new pairing attempt in the dashboard")
+			}
 		}
 	}
 	return Pins{}, fmt.Errorf("HTTP %d: %w", response.StatusCode, errRetry)

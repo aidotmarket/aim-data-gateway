@@ -59,7 +59,7 @@ func TestSourceBindingChangedAfterInventory(t *testing.T) {
 func TestSourceBindingUnchangedPayloads(t *testing.T) {
 	for _, body := range []string{"a,b\n1,x\n2,\n", "a\tb\n1\tx\n2\t\n", "{\"a\":1,\"b\":\"x\"}\n{\"a\":2,\"b\":null}\n"} {
 		r := inventoryBody(t, []byte(body))
-		d, e := File(r, config.Columns{Rename: map[string]string{"a": "public"}})
+		d, e := File(r, config.Columns{Header: []string{"a", "b"}, Rename: map[string]string{"a": "public"}})
 		if e != nil {
 			t.Fatal(e)
 		}
