@@ -3,6 +3,7 @@ package profile
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -12,10 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/bits"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -54,14 +55,13 @@ func (a *accumulator) add(v string, valid bool) {
 	if a.seen < 10000 {
 		a.seen++
 		t := infer(v)
-		if a.kind == "" {
+		switch {
+		case a.kind == "", a.kind == t:
 			a.kind = t
-		} else if a.kind != t {
-			if (a.kind == "integer" && t == "float") || (a.kind == "float" && t == "integer") {
-				a.kind = "float"
-			} else {
-				a.kind = "string"
-			}
+		case (a.kind == "integer" && t == "float") || (a.kind == "float" && t == "integer"):
+			a.kind = "float"
+		default:
+			a.kind = "string"
 		}
 	}
 }
@@ -125,25 +125,12 @@ func NullRate(nulls, rows int64) *int {
 }
 func describe(acc []*accumulator, rows int64, rule config.Columns, sha string) Description {
 	d := Description{SHA256: sha, RowCount: rows, Columns: make([]Column, 0, len(acc))}
-	drop := map[string]bool{}
-	for _, name := range rule.Drop {
-		drop[name] = true
-	}
 	for _, a := range acc {
 		if a == nil {
 			continue
 		}
-		if drop[a.name] {
-			continue
-		}
-		name := a.name
-		if x := rule.Rename[name]; x != "" {
-			name = x
-		}
-		kind := a.kind
-		if kind == "" {
-			kind = "string"
-		}
+		name := cmp.Or(rule.Rename[a.name], a.name)
+		kind := cmp.Or(a.kind, "string")
 		d.Columns = append(d.Columns, Column{name, kind, NullRate(a.nulls, rows), a.bucket()})
 	}
 	return d
@@ -304,8 +291,7 @@ func delimited(ctx context.Context, f io.Reader, mediaType string, rule config.C
 		cr.Comma = '\t'
 	}
 	cr.FieldsPerRecord = -1
-	// A data row can look exactly like a header. Only a matching local schema
-	// authorizes names, and the exported names come from that schema.
+	// Export column names only from a local schema that matches the header.
 	names, e := cr.Read()
 	if e != nil {
 		return rr.fallback(ctx, sha, e)
@@ -315,7 +301,7 @@ func delimited(ctx context.Context, f io.Reader, mediaType string, rule config.C
 	}
 	acc := make([]*accumulator, len(rule.Header))
 	for i, n := range rule.Header {
-		if !dropped(rule, n) {
+		if !slices.Contains(rule.Drop, n) {
 			acc[i] = &accumulator{name: n}
 		}
 	}
@@ -351,7 +337,6 @@ func jsonLines(ctx context.Context, f io.Reader, rule config.Columns, sha string
 	sc := bufio.NewScanner(rr)
 	sc.Buffer(make([]byte, 64*1024), 16<<20)
 	acc := map[string]*accumulator{}
-	order := []string{}
 	var rows int64
 	for sc.Scan() {
 		if e := checkDeadline(ctx); e != nil {
@@ -366,7 +351,7 @@ func jsonLines(ctx context.Context, f io.Reader, rule config.Columns, sha string
 		}
 		rows++
 		for k, v := range obj {
-			if dropped(rule, k) {
+			if slices.Contains(rule.Drop, k) {
 				continue
 			}
 			a := acc[k]
@@ -376,7 +361,6 @@ func jsonLines(ctx context.Context, f io.Reader, rule config.Columns, sha string
 				}
 				a = &accumulator{name: k, nulls: rows - 1}
 				acc[k] = a
-				order = append(order, k)
 			}
 			if string(v) == "null" {
 				a.add("", false)
@@ -397,9 +381,8 @@ func jsonLines(ctx context.Context, f io.Reader, rule config.Columns, sha string
 	if e := sc.Err(); e != nil {
 		return rr.fallback(ctx, sha, e)
 	}
-	cols := make([]*accumulator, 0, len(order))
-	sort.Strings(order)
-	for _, k := range order {
+	cols := make([]*accumulator, 0, len(acc))
+	for _, k := range slices.Sorted(maps.Keys(acc)) {
 		cols = append(cols, acc[k])
 	}
 	return describe(cols, rows, rule, sha), nil
@@ -411,25 +394,27 @@ func parquetFile(ctx context.Context, f *verifiedReader, rule config.Columns, sh
 	}
 	defer pf.Close()
 	sch := pf.MetaData().Schema
-	for i := 0; i < sch.NumColumns(); i++ {
-		if sch.Column(i).MaxRepetitionLevel() != 0 || sch.Column(i).MaxDefinitionLevel() > 1 {
+	for i := range sch.NumColumns() {
+		col := sch.Column(i)
+		if col.MaxRepetitionLevel() != 0 || col.MaxDefinitionLevel() > 1 {
 			return opaque(sha), nil
 		}
 	}
 	rows := pf.NumRows()
 	acc := make([]*accumulator, sch.NumColumns())
 	for i := range acc {
-		if dropped(rule, sch.Column(i).Name()) {
+		col := sch.Column(i)
+		if slices.Contains(rule.Drop, col.Name()) {
 			continue
 		}
-		kind := parquetType(sch.Column(i).PhysicalType())
-		switch sch.Column(i).LogicalType().(type) {
+		kind := parquetType(col.PhysicalType())
+		switch col.LogicalType().(type) {
 		case schema.DateLogicalType:
 			kind = "date"
 		case schema.TimestampLogicalType:
 			kind = "timestamp"
 		}
-		acc[i] = &accumulator{name: sch.Column(i).Name(), kind: kind}
+		acc[i] = &accumulator{name: col.Name(), kind: kind}
 	}
 	for rg := 0; rg < pf.NumRowGroups(); rg++ {
 		if e := checkDeadline(ctx); e != nil {
@@ -473,14 +458,6 @@ func parquetFile(ctx context.Context, f *verifiedReader, rule config.Columns, sh
 		}
 	}
 	return describe(acc, rows, rule, sha), nil
-}
-func dropped(rule config.Columns, name string) bool {
-	for _, n := range rule.Drop {
-		if n == name {
-			return true
-		}
-	}
-	return false
 }
 func parquetType(t parquet.Type) string {
 	switch t {
