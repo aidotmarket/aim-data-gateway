@@ -82,9 +82,6 @@ func (c Config) permits(key string) bool {
 	}
 	return false
 }
-func (c Config) identity() map[string]any {
-	return map[string]any{"release_id": c.Release, "scanner_version": c.Version, "binary_sha256": c.Binary, "worker_identity": c.Worker}
-}
 func validToken(token string) bool {
 	b, e := wire.DecodeDocument(token, 32)
 	return e == nil && len(b) == 32
