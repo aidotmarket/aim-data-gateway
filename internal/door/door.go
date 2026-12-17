@@ -10,12 +10,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aidotmarket/aim-data-gateway/internal/config"
@@ -50,8 +52,60 @@ func (d *Door) Handler() http.Handler {
 	return http.HandlerFunc(d.serve)
 }
 func (d *Door) Server(addr string) *http.Server {
-	return &http.Server{Addr: addr, Handler: d.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	return &http.Server{
+		Addr: addr, Handler: d.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second,
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			if counted, ok := conn.(*countingConn); ok {
+				return context.WithValue(ctx, countingConnKey{}, counted)
+			}
+			return ctx
+		},
+	}
 }
+
+// ListenAndServe runs the plaintext door server with connection write accounting.
+func ListenAndServe(server *http.Server) error {
+	addr := server.Addr
+	if addr == "" {
+		addr = ":http"
+	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	return server.Serve(countingListener{listener})
+}
+
+type countingConnKey struct{}
+
+type countingListener struct{ net.Listener }
+
+func (l countingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &countingConn{Conn: conn}, nil
+}
+
+type countingConn struct {
+	net.Conn
+	written atomic.Int64
+}
+
+func (c *countingConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	c.written.Add(int64(n))
+	return n, err
+}
+
+func (c *countingConn) CloseWrite() error {
+	if conn, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return conn.CloseWrite()
+	}
+	return nil
+}
+
 func HealthServer() *http.Server {
 	return &http.Server{Addr: "127.0.0.1:8081", Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/healthz" {
@@ -384,6 +438,7 @@ func (d *Door) download(w http.ResponseWriter, r *http.Request, fid string) {
 		return
 	}
 	controller := http.NewResponseController(w)
+	conn, _ := ctx.Value(countingConnKey{}).(*countingConn)
 	transferDeadline := time.Unix(p.TransferDeadline, 0)
 	const (
 		writeTimeout = 10 * time.Second
@@ -433,13 +488,22 @@ func (d *Door) download(w http.ResponseWriter, r *http.Request, fid string) {
 				if !time.Now().Before(transferDeadline) {
 					return 0, ledger.ErrDeadline
 				}
+				// With the headers flushed and Content-Length set, HTTP/1 writes
+				// only body bytes during this write and flush.
+				var before int64
+				countOnConn := conn != nil && r.ProtoMajor == 1
+				if countOnConn {
+					before = conn.written.Load()
+				}
 				n, err := w.Write(b[:min(len(b), writeSize)])
 				if err == nil {
-					// Small writes may only reach net/http's buffer. Require a
-					// successful flush before checkpointing them.
-					if err = controller.Flush(); err != nil {
+					err = controller.Flush()
+					if err != nil && !countOnConn {
 						return 0, err
 					}
+				}
+				if countOnConn {
+					n = int(conn.written.Load() - before)
 				}
 				return n, err
 			})

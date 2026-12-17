@@ -102,6 +102,59 @@ func TestDownloadDeadlineBeforeFirstByteReturns403(t *testing.T) {
 	assertDeadlineSettlement(t, d, 0)
 }
 
+type partialFlushListener struct{ net.Listener }
+
+func (l partialFlushListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &partialFlushConn{Conn: conn}, nil
+}
+
+type partialFlushConn struct {
+	net.Conn
+	headersFlushed bool
+}
+
+func (c *partialFlushConn) Write(b []byte) (int, error) {
+	if !c.headersFlushed {
+		c.headersFlushed = true
+		return c.Conn.Write(b)
+	}
+	n, err := c.Conn.Write(b[:min(4, len(b))])
+	if err != nil {
+		return n, err
+	}
+	return n, os.ErrDeadlineExceeded
+}
+
+func TestDownloadPartialFinalFlushAccountsForAcceptedBytes(t *testing.T) {
+	d, p, key, _ := setup(t)
+	port := cmp.Or(os.Getenv("KD_BRIDGE_PORT_BASE"), "0")
+	listener, err := net.Listen("tcp4", "127.0.0.1:"+port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &httptest.Server{
+		Listener: countingListener{partialFlushListener{listener}},
+		Config:   d.Server(""),
+	}
+	s.Start()
+	t.Cleanup(s.Close)
+
+	res, err := s.Client().Do(deadlineRequest(t, s, p, key, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if res.StatusCode != http.StatusOK || string(body) != "abcd" || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("want a truncated response with four bytes, got %d %q: %v", res.StatusCode, body, err)
+	}
+	assertDeadlineSettlement(t, d, int64(len(body)))
+}
+
 func TestDownloadStalledReaderDeadlines(t *testing.T) {
 	for _, nearExpiry := range []bool{true, false} {
 		name := "write_stall"
