@@ -256,29 +256,7 @@ func (s *Source) Head(ctx context.Context, id string) (verification.Member, erro
 	return verification.Member{Identity: id, Size: o.Size, ETag: o.ETag, VersionID: o.VersionID}, err
 }
 
-func headMembers(ctx context.Context, s *Source) error {
-	members := s.Members()
-	errs := make([]error, len(members))
-	jobs := make(chan int)
-	var wg sync.WaitGroup
-	for worker := 0; worker < min(16, len(members)); worker++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range jobs {
-				_, errs[i] = s.Head(ctx, members[i].Identity)
-			}
-		}()
-	}
-	for i := range members {
-		jobs <- i
-	}
-	close(jobs)
-	wg.Wait()
-	for _, err := range errs {
-		if err != nil {
-			return err
-		}
-	}
-	return ctx.Err()
+func (s *Source) CheckMember(ctx context.Context, id string) error {
+	_, _, err := s.request(ctx, id)
+	return err
 }
