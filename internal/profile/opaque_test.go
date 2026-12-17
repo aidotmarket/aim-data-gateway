@@ -41,6 +41,7 @@ func TestOpaqueDescriptions(t *testing.T) {
 		"pretty_json": "{\n  \"x\": 1\n}\n", "array": "[{\"x\":1},{\"x\":2}]\n",
 		"csv_header_quote": "bad\"header,other\n1,2\n", "csv_body_quote": "a,b\n1,bad\"quote\n",
 		"prose_quote": "Hello, reader\nA bare \"quote in prose\n",
+		"prose":       "Hello, reader\nThis is a line of prose\n",
 		"long_line":   "{\"x\":1}\n{\"x\":\"" + strings.Repeat("x", 16<<20) + "\"}\n",
 		"many_keys":   "{\"x\":1}\n" + string(keys) + "\n",
 	} {
@@ -60,9 +61,8 @@ func TestOpaqueDescriptions(t *testing.T) {
 	}
 }
 
-func TestDocumentedTableLimitsAndBlankNDJSON(t *testing.T) {
+func TestNDJSONObjectsAndBlankLines(t *testing.T) {
 	for name, body := range map[string]string{
-		"prose":  "Hello, reader\nThis is still treated as a row\n",
 		"object": "{\"x\":1}\n", "blank_ndjson": "{\"x\":1}\n\n \t \r\n{\"x\":2}\n",
 	} {
 		t.Run(name, func(t *testing.T) {

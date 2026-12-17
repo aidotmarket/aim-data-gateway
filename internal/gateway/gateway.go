@@ -377,7 +377,7 @@ func (g *Gateway) Run(ctx context.Context, version string) error {
 	server := d.Server(g.Config.Door.Listen)
 	health := door.HealthServer()
 	serverErr := make(chan error, 1)
-	go func() { serverErr <- server.ListenAndServe() }()
+	go func() { serverErr <- door.ListenAndServe(server) }()
 	go func() { serverErr <- health.ListenAndServe() }()
 	defer server.Shutdown(context.Background())
 	defer health.Shutdown(context.Background())

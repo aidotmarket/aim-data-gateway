@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -9,15 +10,95 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aidotmarket/aim-data-gateway/internal/config"
+	"github.com/aidotmarket/aim-data-gateway/internal/ids"
 	"github.com/aidotmarket/aim-data-gateway/internal/inventory"
 	"github.com/aidotmarket/aim-data-gateway/internal/pairing"
 	"github.com/aidotmarket/aim-data-gateway/internal/wire"
 )
+
+func TestDescribeGzipUsesPlainContentAndHeaderGate(t *testing.T) {
+	compress := func(body []byte) []byte {
+		t.Helper()
+		var b bytes.Buffer
+		z := gzip.NewWriter(&b)
+		if _, err := z.Write(body); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	for _, tc := range []struct {
+		name, extension string
+		content         []byte
+		header          []string
+		rows            int64
+	}{
+		{"approved", ".csv", []byte("name,count\nItem,4\n"), []string{"name", "count"}, 1},
+		{"unapproved", ".csv", []byte("name,count\nItem,4\n"), nil, 0},
+		{"headerless", ".csv", []byte("JaneDoe,Confidential\nJohnDoe,Private\n"), []string{"name", "count"}, 0},
+		{"sensitive", ".csv", []byte("alice@example.test,12345\nbob@example.test,67890\n"), nil, 0},
+		{"prose", ".csv", []byte("A confidential note in a single field\n"), []string{"name"}, 0},
+		{"binary", ".tsv", []byte("name\tcount\n\x00\x01\xff"), []string{"name", "count"}, 0},
+		{"nested", ".csv", compress([]byte("name,count\nItem,4\n")), []string{"name", "count"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			plain := "file" + tc.extension
+			zipped := plain + ".gz"
+			for name, content := range map[string][]byte{plain: tc.content, zipped: compress(tc.content)} {
+				if err := os.WriteFile(filepath.Join(root, name), content, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := config.Config{
+				Sources: []config.Source{{Name: "source", Path: root}},
+				Columns: map[string]config.Columns{plain: {Header: tc.header}, zipped: {Header: tc.header}},
+			}
+			keys, _ := ids.Derive(make([]byte, 32))
+			records, err := inventory.Scan(cfg, keys)
+			if err != nil || len(records) != 2 {
+				t.Fatalf("scan returned %d files: %v", len(records), err)
+			}
+			state := pairing.State{Private: ed25519.NewKeyFromSeed(make([]byte, 32))}
+			g, err := Open(t.TempDir(), cfg, state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer g.Ledger.Close()
+			g.previous = records
+			descriptions := make(map[string]wire.Description)
+			for _, r := range records {
+				op, body, err := g.Handle(t.Context(), wire.Instruction{Op: "describe", FileID: r.Phase1.FileID}, "listing", "listing")
+				if err != nil || op != "description" {
+					t.Fatalf("describe returned %s: %v", op, err)
+				}
+				d := body.(wire.Description)
+				if d.SHA256 != inventory.SHAHex(r) || d.RowCount != tc.rows || tc.rows == 0 && len(d.Columns) != 0 {
+					t.Fatalf("unexpected outbound description for %s: %+v", r.RelativePath, d)
+				}
+				d.SHA256, d.FileID = "", ""
+				descriptions[r.RelativePath] = d
+			}
+			if !reflect.DeepEqual(descriptions[plain], descriptions[zipped]) {
+				t.Fatalf("plain and gzip descriptions differ: %+v", descriptions)
+			}
+			if tc.rows != 0 {
+				cols := descriptions[zipped].Columns
+				if len(cols) != 2 || cols[0].Name != "name" || cols[1].Name != "count" {
+					t.Fatalf("approved column names missing: %+v", cols)
+				}
+			}
+		})
+	}
+}
 
 func TestReceiptOutboxAckAndResume(t *testing.T) {
 	dir := t.TempDir()

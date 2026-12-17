@@ -26,6 +26,13 @@ type brokenWriter struct {
 	status    int
 }
 
+func (w *brokenWriter) SetWriteDeadline(time.Time) error { return nil }
+func (w *brokenWriter) Flush()                           {}
+
+type doorRecorder struct{ *httptest.ResponseRecorder }
+
+func (doorRecorder) SetWriteDeadline(time.Time) error { return nil }
+
 func (w *brokenWriter) Header() http.Header {
 	if w.header == nil {
 		w.header = make(http.Header)
@@ -95,7 +102,7 @@ func call(t *testing.T, h http.Handler, p wire.Permission, key ed25519.PrivateKe
 		r.Header.Set("Range", rangeValue)
 	}
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
+	h.ServeHTTP(doorRecorder{w}, r)
 	return w
 }
 func TestRangesAndPermissionClosure(t *testing.T) {

@@ -40,7 +40,7 @@ type transferLock struct {
 }
 
 // transferLock keeps an entry alive while any caller holds or waits for it.
-func (l *Ledger) transferLock(oid, fid string) (*transferLock, func()) {
+func (l *Ledger) transferLock(oid, fid string) func() {
 	k := transferKey{oid, fid}
 	l.mu.Lock()
 	if l.locks == nil {
@@ -54,7 +54,7 @@ func (l *Ledger) transferLock(oid, fid string) (*transferLock, func()) {
 	b.refs++
 	l.mu.Unlock()
 	b.mu.Lock()
-	return b, func() {
+	return func() {
 		b.mu.Unlock()
 		l.mu.Lock()
 		b.refs--
@@ -440,6 +440,25 @@ func normalize(s []segment) []segment {
 	return out
 }
 
+func requireIncomplete(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, oid, fid string) error {
+	var complete int
+	if e := q.QueryRowContext(ctx, `SELECT count(*) FROM completed WHERE oid=? AND fid=?`, oid, fid).Scan(&complete); e != nil {
+		return e
+	}
+	if complete != 0 {
+		return ErrClosed
+	}
+	return nil
+}
+
+func listingOffered(ctx context.Context, t *sql.Tx, p wire.Permission) bool {
+	var state, class string
+	e := t.QueryRowContext(ctx, `SELECT state,key_class FROM offers WHERE fid=? AND sha256=? AND lvid=?`, p.FileID, p.SHA256, p.ListingVersionID).Scan(&state, &class)
+	return e == nil && state == "offered" && class == "listing"
+}
+
 func (l *Ledger) Reserve(ctx context.Context, p wire.Permission, start, end int64) (Request, error) {
 	var out Request
 	e := tx(ctx, l.DB, func(t *sql.Tx) error {
@@ -449,11 +468,14 @@ func (l *Ledger) Reserve(ctx context.Context, p wire.Permission, start, end int6
 		if err != nil && err != sql.ErrNoRows {
 			return err
 		}
-		if err == nil && (oid != p.OrderID || fid != p.FileID || sha != p.SHA256 || sd != p.StartDeadline || td != p.TransferDeadline || ro != p.ResumeOffset || (state != "bound" && state != "issued")) {
+		if err == nil && (oid != p.OrderID || fid != p.FileID || sha != p.SHA256 || sd != p.StartDeadline || td != p.TransferDeadline || ro != p.ResumeOffset) {
 			return ErrClosed
 		}
 		if time.Now().Unix() >= p.TransferDeadline || (state != "bound" && time.Now().Unix() >= p.StartDeadline) {
 			return ErrDeadline
+		}
+		if err == nil && state != "bound" && state != "issued" {
+			return ErrClosed
 		}
 		var revoked int
 		if qerr := t.QueryRowContext(ctx, `SELECT count(*) FROM revocations WHERE jti=?`, p.JTI).Scan(&revoked); qerr != nil {
@@ -462,12 +484,8 @@ func (l *Ledger) Reserve(ctx context.Context, p wire.Permission, start, end int6
 		if revoked != 0 {
 			return ErrClosed
 		}
-		var complete int
-		if e := t.QueryRowContext(ctx, `SELECT count(*) FROM completed WHERE oid=? AND fid=?`, p.OrderID, p.FileID).Scan(&complete); e != nil {
+		if e := requireIncomplete(ctx, t, p.OrderID, p.FileID); e != nil {
 			return e
-		}
-		if complete != 0 {
-			return ErrClosed
 		}
 		ss, e := segments(ctx, t, "serves", p.OrderID, p.FileID)
 		if e != nil {
@@ -509,9 +527,7 @@ func (l *Ledger) Reserve(ctx context.Context, p wire.Permission, start, end int6
 			}
 		}
 		if state != "bound" {
-			var offerState, keyClass string
-			e = t.QueryRowContext(ctx, `SELECT state,key_class FROM offers WHERE fid=? AND sha256=? AND lvid=?`, p.FileID, p.SHA256, p.ListingVersionID).Scan(&offerState, &keyClass)
-			if e != nil || offerState != "offered" || keyClass != "listing" {
+			if !listingOffered(ctx, t, p) {
 				return ErrClosed
 			}
 			if err == sql.ErrNoRows {
@@ -532,8 +548,7 @@ func (l *Ledger) Reserve(ctx context.Context, p wire.Permission, start, end int6
 			return e
 		}
 		out.ID, e = r.LastInsertId()
-		out.Start = start
-		out.End = end
+		out.Start, out.End = start, end
 		return e
 	})
 	return out, e
@@ -541,8 +556,7 @@ func (l *Ledger) Reserve(ctx context.Context, p wire.Permission, start, end int6
 
 // FinishEmpty closes an empty file without creating a fictitious byte range.
 func (l *Ledger) FinishEmpty(ctx context.Context, p wire.Permission) error {
-	_, unlock := l.transferLock(p.OrderID, p.FileID)
-	defer unlock()
+	defer l.transferLock(p.OrderID, p.FileID)()
 	return tx(ctx, l.DB, func(t *sql.Tx) error {
 		var size int64
 		var sha string
@@ -552,12 +566,8 @@ func (l *Ledger) FinishEmpty(ctx context.Context, p wire.Permission) error {
 		if size != 0 || sha != p.SHA256 {
 			return ErrClosed
 		}
-		var complete int
-		if e := t.QueryRowContext(ctx, `SELECT count(*) FROM completed WHERE oid=? AND fid=?`, p.OrderID, p.FileID).Scan(&complete); e != nil {
+		if e := requireIncomplete(ctx, t, p.OrderID, p.FileID); e != nil {
 			return e
-		}
-		if complete != 0 {
-			return ErrClosed
 		}
 		var revoked int
 		if e := t.QueryRowContext(ctx, `SELECT count(*) FROM revocations WHERE jti=?`, p.JTI).Scan(&revoked); e != nil {
@@ -575,17 +585,13 @@ func (l *Ledger) FinishEmpty(ctx context.Context, p wire.Permission) error {
 		if !missing && state != "issued" && state != "bound" {
 			return ErrClosed
 		}
-		if state != "bound" {
-			var offerState, keyClass string
-			if e = t.QueryRowContext(ctx, `SELECT state,key_class FROM offers WHERE fid=? AND sha256=? AND lvid=?`, p.FileID, p.SHA256, p.ListingVersionID).Scan(&offerState, &keyClass); e != nil || offerState != "offered" || keyClass != "listing" {
-				return ErrClosed
-			}
+		if state != "bound" && !listingOffered(ctx, t, p) {
+			return ErrClosed
 		}
 		if missing {
-			_, e = t.ExecContext(ctx, `INSERT INTO permissions(jti,oid,fid,sha256,sd,td,ro,state,bound_at) VALUES(?,?,?,?,?,?,?,'bound',?)`, p.JTI, p.OrderID, p.FileID, p.SHA256, p.StartDeadline, p.TransferDeadline, p.ResumeOffset, now())
-		}
-		if e != nil {
-			return e
+			if _, e = t.ExecContext(ctx, `INSERT INTO permissions(jti,oid,fid,sha256,sd,td,ro,state,bound_at) VALUES(?,?,?,?,?,?,?,'bound',?)`, p.JTI, p.OrderID, p.FileID, p.SHA256, p.StartDeadline, p.TransferDeadline, p.ResumeOffset, now()); e != nil {
+				return e
+			}
 		}
 		if _, e = t.ExecContext(ctx, `UPDATE permissions SET state='closed',closed_at=? WHERE oid=? AND fid=? AND state IN ('issued','bound')`, now(), p.OrderID, p.FileID); e != nil {
 			return e
@@ -630,15 +636,14 @@ func (l *Ledger) Progress(ctx context.Context, id, writtenThrough int64) error {
 }
 
 // WriteChunk holds the order/file barrier through the network write. A stalled
-// buyer therefore delays other responses for that same file until the writer's
-// transfer deadline; this is required so none writes after completion closes it.
+// buyer delays other responses for that file until the network write returns.
+// This barrier prevents writes after completion closes the permission.
 func (l *Ledger) WriteChunk(ctx context.Context, id int64, data []byte, write func([]byte) (int, error)) (int, error) {
 	keyOID, keyFID, e := l.requestKey(ctx, id)
 	if e != nil {
 		return 0, e
 	}
-	_, unlock := l.transferLock(keyOID, keyFID)
-	defer unlock()
+	defer l.transferLock(keyOID, keyFID)()
 	var oid, fid, state string
 	var td, old, end, size int64
 	var open int
@@ -646,7 +651,7 @@ func (l *Ledger) WriteChunk(ctx context.Context, id int64, data []byte, write fu
 	if e != nil {
 		return 0, e
 	}
-	if open != 1 || state != "bound" {
+	if open != 1 {
 		return 0, ErrClosed
 	}
 	if time.Now().Unix() >= td {
@@ -655,12 +660,11 @@ func (l *Ledger) WriteChunk(ctx context.Context, id int64, data []byte, write fu
 		}
 		return 0, ErrDeadline
 	}
-	var complete int
-	if e = l.DB.QueryRowContext(ctx, `SELECT count(*) FROM completed WHERE oid=? AND fid=?`, oid, fid).Scan(&complete); e != nil {
-		return 0, e
-	}
-	if complete != 0 {
+	if state != "bound" {
 		return 0, ErrClosed
+	}
+	if e = requireIncomplete(ctx, l.DB, oid, fid); e != nil {
+		return 0, e
 	}
 	tr, e := l.transmitted(ctx, oid, fid)
 	if e != nil {
@@ -708,7 +712,9 @@ func (l *Ledger) WriteChunk(ctx context.Context, id int64, data []byte, write fu
 		if e = l.CloseExpired(context.Background(), time.Now().Unix()); e != nil {
 			return written, e
 		}
-		return written, ErrDeadline
+		if written < len(data) || writeErr != nil {
+			return written, ErrDeadline
+		}
 	}
 	return written, writeErr
 }
@@ -721,13 +727,15 @@ func (l *Ledger) Settle(ctx context.Context, id int64) error {
 	return l.SettleOutcome(ctx, id, "")
 }
 func (l *Ledger) SettleOutcome(ctx context.Context, id int64, outcome string) error {
+	return l.settleRequest(ctx, id, false, outcome)
+}
+func (l *Ledger) settleRequest(ctx context.Context, id int64, crash bool, outcome string) error {
 	oid, fid, e := l.requestKey(ctx, id)
 	if e != nil {
 		return e
 	}
-	_, unlock := l.transferLock(oid, fid)
-	defer unlock()
-	return tx(ctx, l.DB, func(t *sql.Tx) error { return l.settle(ctx, t, id, false, outcome) })
+	defer l.transferLock(oid, fid)()
+	return tx(ctx, l.DB, func(t *sql.Tx) error { return l.settle(ctx, t, id, crash, outcome) })
 }
 func (l *Ledger) settle(ctx context.Context, t *sql.Tx, id int64, crash bool, outcome string) error {
 	var p wire.Permission
@@ -802,8 +810,7 @@ func (l *Ledger) Recover(ctx context.Context) error {
 		return e
 	}
 	for _, k := range keys {
-		_, unlock := l.transferLock(k.oid, k.fid)
-		defer unlock()
+		defer l.transferLock(k.oid, k.fid)()
 	}
 	return tx(ctx, l.DB, func(t *sql.Tx) error {
 		for _, id := range ids {
@@ -818,13 +825,7 @@ func (l *Ledger) Recover(ctx context.Context) error {
 // RecoverRequest closes a response whose final progress checkpoint failed.
 // Crash settlement conservatively retains at most one uncheckpointed window.
 func (l *Ledger) RecoverRequest(ctx context.Context, id int64) error {
-	oid, fid, e := l.requestKey(ctx, id)
-	if e != nil {
-		return e
-	}
-	_, unlock := l.transferLock(oid, fid)
-	defer unlock()
-	return tx(ctx, l.DB, func(t *sql.Tx) error { return l.settle(ctx, t, id, true, "") })
+	return l.settleRequest(ctx, id, true, "")
 }
 
 func (l *Ledger) Receipt(ctx context.Context, oid, fid, outcome string) (wire.Receipt, error) {
@@ -881,8 +882,7 @@ func (l *Ledger) receiptTx(ctx context.Context, t *sql.Tx, oid, fid, outcome str
 	if e != nil {
 		return r, e
 	}
-	r.FirstByteAt = first.String
-	r.LastByteAt = last.String
+	r.FirstByteAt, r.LastByteAt = first.String, last.String
 	if r.TransmittedBytes > 0 && r.FirstByteAt == "" {
 		r.FirstByteAt = now()
 	}

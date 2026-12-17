@@ -39,6 +39,12 @@ func TestExistingTableDescriptionsGolden(t *testing.T) {
 		for ruleName, rule := range map[string]config.Columns{
 			"none": {}, "filtered": {Drop: []string{"secret", "s"}, Rename: map[string]string{"keep": "public", "i": "public"}},
 		} {
+			switch name {
+			case "csv", "tsv", "ragged_csv", "header_only":
+				rule.Header = []string{"keep", "secret"}
+			case "bom_csv":
+				rule.Header = []string{"\ufeffkeep", "secret"}
+			}
 			d, e := File(r, rule)
 			if e != nil {
 				t.Fatalf("%s: %v", name, e)

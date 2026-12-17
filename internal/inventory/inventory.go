@@ -219,7 +219,7 @@ func readFileContext(ctx context.Context, f *os.File) (Record, error) {
 	}
 	full := sha256.New()
 	block := make([]byte, BlockSize)
-	first := make([]byte, 0, 4096)
+	first := make([]byte, 0, DetectPrefixSize)
 	for {
 		if err := ctx.Err(); err != nil {
 			return r, err
@@ -242,6 +242,8 @@ func readFileContext(ctx context.Context, f *os.File) (Record, error) {
 	r.Phase1.MediaType = Detect(first)
 	return r, nil
 }
+
+const DetectPrefixSize = 4096
 
 // Detect classifies the inventory prefix from content, independently of its name.
 func Detect(b []byte) string {

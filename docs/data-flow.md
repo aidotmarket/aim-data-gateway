@@ -17,6 +17,14 @@ The customer mounts `/config/gateway.toml` read-only, `/sources/<name>` read-onl
 
 File bytes do not go to ai.market during delivery. They leave the host only through the seller-controlled door to the authorized buyer. The buyer's browser verifies downloaded bytes locally against the listing SHA-256; it does not upload the file for verification.
 
+CSV and TSV descriptions require the seller to configure the complete, ordered header in the local gateway configuration. This also applies to gzip-compressed CSV and TSV. If the file content or first record fails to match, or a record exceeds 16 MiB, the gateway sends an opaque description with the file hash, zero rows, and no columns. Use the actual relative filename, including any gzip extension.
+
+```toml
+[columns."sales/quarterly.csv.gz"]
+header = ["product", "units", "internal_notes"]
+drop = ["internal_notes"]
+```
+
 ## Network paths
 
 The only successful outbound destination from the gateway is `api.ai.market:443`, directly or by HTTP CONNECT through the customer's allowlisting proxy. The gateway also attempts canary DNS resolution under the ai.market canary zone and TLS connection to `egress-canary.ai.market:443`; both must fail. A successful canary makes the installation unsupported and blocks new permissions. The customer must enforce deny-all egress except the control destination, including the documented DNS restriction.

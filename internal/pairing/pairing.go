@@ -155,11 +155,21 @@ func post(ctx context.Context, client *http.Client, url string, body map[string]
 	b, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	defer clear(b)
 	if err == nil && len(b) < 1<<20 && json.Unmarshal(b, &reply) == nil {
-		if response.StatusCode == http.StatusOK && validPins(reply.Pins) {
+		switch status := response.StatusCode; {
+		case status == http.StatusOK && validPins(reply.Pins):
 			return reply.Pins, nil
-		}
-		if response.StatusCode == http.StatusNotFound && body["signature"] != nil && reply.Error.Code == "pairing_registration_absent" {
+		case status == http.StatusNotFound && body["signature"] != nil && reply.Error.Code == "pairing_registration_absent":
 			return Pins{}, errUnpaired
+		case body["signature"] == nil && status >= 400 && status < 500 &&
+			status != http.StatusRequestTimeout && status != http.StatusTooManyRequests:
+			switch reply.Error.Code {
+			case "invalid_pairing_code":
+				return Pins{}, errors.New("pairing rejected: check your pairing code")
+			case "pairing_code_expired":
+				return Pins{}, errors.New("pairing code expired: create a new pairing attempt in the dashboard")
+			case "pairing_creation_retired":
+				return Pins{}, errors.New("pairing attempt retired: create a new pairing attempt in the dashboard")
+			}
 		}
 	}
 	return Pins{}, fmt.Errorf("HTTP %d: %w", response.StatusCode, errRetry)
