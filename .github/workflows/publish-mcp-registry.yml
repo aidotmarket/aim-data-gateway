@@ -1,0 +1,57 @@
+name: Publish MCP Registry Manifest
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Validate server.json only without OIDC login or publish"
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' || inputs.dry_run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.60
+      MCP_PUBLISHER_LINUX_AMD64_SHA256: 57abee449b92317ba0905b66983af95df35770207fb7a3c2446586f7845ecf52
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d)"
+          archive="${tmp_dir}/mcp-publisher_linux_amd64.tar.gz"
+          curl --fail --location --silent --show-error \
+            --output "${archive}" \
+            "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
+          printf '%s  %s\n' "${MCP_PUBLISHER_LINUX_AMD64_SHA256}" "${archive}" | sha256sum --check
+          tar -xzf "${archive}" -C "${tmp_dir}" mcp-publisher
+          install -m 0755 "${tmp_dir}/mcp-publisher" "${RUNNER_TEMP}/mcp-publisher"
+          rm -rf "${tmp_dir}"
+
+      - name: Validate server.json
+        run: '"${RUNNER_TEMP}/mcp-publisher" validate server.json'
+
+      - name: Authenticate and publish via GitHub OIDC
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Live MCP Registry publish is restricted to refs/heads/main."
+            exit 1
+          fi
+          trap '"${RUNNER_TEMP}/mcp-publisher" logout >/dev/null 2>&1 || true' EXIT
+          "${RUNNER_TEMP}/mcp-publisher" login github-oidc
+          "${RUNNER_TEMP}/mcp-publisher" publish --skip-existing server.json
