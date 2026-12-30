@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"time"
 
-	_ "github.com/aidotmarket/aim-data-gateway/internal/builddeps"
 	"github.com/aidotmarket/aim-data-gateway/internal/channel"
 	"github.com/aidotmarket/aim-data-gateway/internal/config"
 	"github.com/aidotmarket/aim-data-gateway/internal/gateway"

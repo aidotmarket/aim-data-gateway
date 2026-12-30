@@ -248,7 +248,7 @@ func TestThirdServeRefusedAndReissueResume(t *testing.T) {
 	must(t, e)
 	must(t, l.Progress(ctx, r.ID, 9))
 	must(t, l.Settle(ctx, r.ID))
-	ack, e := l.Revoke(ctx, p.JTI)
+	ack, e := l.RevokeInstruction(ctx, "iid-1", p.JTI)
 	must(t, e)
 	if ack.StateBefore != "active" {
 		t.Fatalf("revoke %+v", ack)
@@ -288,7 +288,7 @@ func TestUnknownRevocationBlocksLaterBind(t *testing.T) {
 	ctx := context.Background()
 	l, p, _ := fixture(t, 20)
 	p.JTI = "77777777-7777-4777-8777-777777777777"
-	ack, e := l.Revoke(ctx, p.JTI)
+	ack, e := l.RevokeInstruction(ctx, "iid-1", p.JTI)
 	must(t, e)
 	if ack.StateBefore != "unknown" {
 		t.Fatalf("ack %+v", ack)

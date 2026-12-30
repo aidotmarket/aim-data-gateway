@@ -92,14 +92,8 @@ func (r Record) MarshalJSON() ([]byte, error) { return json.Marshal(r.Phase1) }
 func Scan(c config.Config, k ids.Keys) ([]Record, error) {
 	return scan(context.Background(), c, k, MaxFiles, nil)
 }
-func ScanWithPrevious(c config.Config, k ids.Keys, previous []Record) ([]Record, error) {
-	return scan(context.Background(), c, k, MaxFiles, previous)
-}
 func ScanWithPreviousContext(ctx context.Context, c config.Config, k ids.Keys, previous []Record) ([]Record, error) {
 	return scan(ctx, c, k, MaxFiles, previous)
-}
-func ScanLimit(c config.Config, k ids.Keys, limit int) ([]Record, error) {
-	return scan(context.Background(), c, k, limit, nil)
 }
 func scan(ctx context.Context, c config.Config, k ids.Keys, limit int, previous []Record) ([]Record, error) {
 	var out []Record
@@ -207,7 +201,6 @@ func scan(ctx context.Context, c config.Config, k ids.Keys, limit int, previous 
 	}
 	return out, nil
 }
-func readFile(f *os.File) (Record, error) { return readFileContext(context.Background(), f) }
 func readFileContext(ctx context.Context, f *os.File) (Record, error) {
 	var r Record
 	st, e := f.Stat()

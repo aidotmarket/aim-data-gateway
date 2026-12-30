@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -60,7 +61,7 @@ func TestPhase1Boundary(t *testing.T) {
 	if e := os.WriteFile(filepath.Join(root, "second.csv"), []byte("a,b\n1,2\n"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := ScanLimit(c, k, 1); !errors.Is(e, ErrTooLarge) {
+	if _, e := scan(context.Background(), c, k, 1, nil); !errors.Is(e, ErrTooLarge) {
 		t.Fatal("cap not enforced", e)
 	}
 }
@@ -81,7 +82,7 @@ func TestDeletionOnceAcrossBatches(t *testing.T) {
 	if err = os.Remove(filepath.Join(root, "f0000.csv")); err != nil {
 		t.Fatal(err)
 	}
-	second, err := ScanWithPrevious(c, k, first)
+	second, err := ScanWithPreviousContext(context.Background(), c, k, first)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +104,7 @@ func TestDeletionOnceAcrossBatches(t *testing.T) {
 	if missing != 1 {
 		t.Fatalf("deletions=%d", missing)
 	}
-	third, err := ScanWithPrevious(c, k, second)
+	third, err := ScanWithPreviousContext(context.Background(), c, k, second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +154,7 @@ func TestRescanUsesSizeAndMtime(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	second, e := ScanWithPrevious(c, k, first)
+	second, e := ScanWithPreviousContext(context.Background(), c, k, first)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -161,7 +162,7 @@ func TestRescanUsesSizeAndMtime(t *testing.T) {
 		t.Fatal("unchanged file rehashed")
 	}
 	os.WriteFile(p, []byte("a,b\n1,2\n3,4\n"), 0600)
-	third, e := ScanWithPrevious(c, k, second)
+	third, e := ScanWithPreviousContext(context.Background(), c, k, second)
 	if e != nil {
 		t.Fatal(e)
 	}
