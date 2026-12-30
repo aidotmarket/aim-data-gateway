@@ -88,8 +88,8 @@ func TestProbeArchiveBandCoversLaterSeed(t *testing.T) {
 	for _, m := range src.Members() {
 		if containsIdentity(laterPlan, m.Identity) {
 			r := preflight(context.Background(), src, m, later)
-			if r.err != nil {
-				t.Fatal(r.err)
+			if r.Err != nil {
+				t.Fatal(r.Err)
 			}
 			planned += r.ArchiveGetRequests
 		}

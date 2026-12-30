@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"time"
 
+	cv "github.com/aidotmarket/aim-data-gateway/internal/cloudverification"
 	"github.com/aidotmarket/aim-data-gateway/internal/wire"
 	core "github.com/aidotmarket/aim-data-gateway/verification"
 )
@@ -31,20 +32,9 @@ type SecretStore interface {
 	Load(context.Context) (*Secret, error)
 	Save(context.Context, *Secret) error
 }
-type RegistrationAck struct {
-	Runner  string     `json:"runner_id"`
-	Receipt string     `json:"receipt_key_id"`
-	Keys    []wire.Key `json:"scan_spec_keys"`
-	JWS     string     `json:"ack_jws"`
-}
+type RegistrationAck = cv.RegistrationAck
 
-func timestamp(t time.Time) string {
-	t = t.UTC().Truncate(time.Microsecond)
-	if t.Nanosecond() == 0 {
-		return t.Format("2006-01-02T15:04:05Z")
-	}
-	return t.Format("2006-01-02T15:04:05.000000Z")
-}
+var timestamp = cv.Timestamp
 func (s *Secret) keys(at time.Time) map[string]ed25519.PublicKey {
 	m := map[string]ed25519.PublicKey{}
 	for _, p := range s.Pins {

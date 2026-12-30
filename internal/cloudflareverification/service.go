@@ -9,12 +9,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	cv "github.com/aidotmarket/aim-data-gateway/internal/cloudverification"
 	"github.com/aidotmarket/aim-data-gateway/internal/wire"
 )
 
-type Audit interface {
-	Event(context.Context, string, string) error
-}
+type Audit = cv.Audit
+type Logs = cv.Logs
 type Service struct {
 	Audit                     Audit
 	Release, Version, Binary  string

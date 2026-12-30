@@ -2,10 +2,10 @@ package awsverification
 
 import (
 	"encoding/json"
-	"errors"
 	"math"
 	"strings"
 
+	cv "github.com/aidotmarket/aim-data-gateway/internal/cloudverification"
 	"github.com/aidotmarket/aim-data-gateway/internal/wire"
 	core "github.com/aidotmarket/aim-data-gateway/verification"
 )
@@ -38,7 +38,7 @@ const (
 	EnvMemory                            = "AWS_LAMBDA_FUNCTION_MEMORY_SIZE"
 )
 
-var ErrRefused = errors.New("verification_refused")
+var ErrRefused = cv.ErrRefused
 
 type Scope struct {
 	Keys     []string `json:"keys"`

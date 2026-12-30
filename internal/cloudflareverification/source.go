@@ -6,13 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"math"
 	"path"
 	"strings"
 	"unicode/utf8"
 
+	cv "github.com/aidotmarket/aim-data-gateway/internal/cloudverification"
 	"github.com/aidotmarket/aim-data-gateway/verification"
 )
 
@@ -29,7 +29,7 @@ const (
 	MaxReport                          = 2 << 20
 )
 
-var ErrRefused = errors.New("verification_refused")
+var ErrRefused = cv.ErrRefused
 
 type Object struct {
 	Key, ETag, Format string
@@ -292,4 +292,9 @@ func (s *Source) OpenRange(ctx context.Context, id string, off, n int64) (io.Rea
 func (s *Source) Head(ctx context.Context, id string) (verification.Member, error) {
 	_, o, err := s.request(ctx, id)
 	return verification.Member{Identity: id, Size: o.Size, ETag: o.ETag}, err
+}
+
+func (s *Source) CheckMember(ctx context.Context, id string) error {
+	_, _, err := s.request(ctx, id)
+	return err
 }
