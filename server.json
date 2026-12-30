@@ -1,0 +1,27 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.aidotmarket/ai-market",
+  "title": "ai.market",
+  "description": "SEO for data: find and license AI training datasets on the web or via MCP.",
+  "version": "1.0.0",
+  "websiteUrl": "https://ai.market/docs/claude",
+  "repository": {
+    "url": "https://github.com/aidotmarket/aim-data-gateway",
+    "source": "github"
+  },
+  "icons": [
+    {
+      "src": "https://connect.ai.market/icon.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "512x512"
+      ]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://connect.ai.market"
+    }
+  ]
+}
